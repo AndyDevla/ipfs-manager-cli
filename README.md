@@ -312,25 +312,32 @@ submenus use the following numeric keys (these replace the previous numbering):
 | 10 | — | Flush MFS |
 | 0 | Back | Back |
 
-Add Local content to MFS opens a File (1) / Directory (2) / Cancel (0) selector.
-It and Download MFS entry to Local retain their existing selection forms,
-import/pinning arguments and download safeguards; only their menu location
-changed. Move MFS entry retains the name when choosing a destination directory;
-it does not add a rename operation. Pins, IPNS and the direct explorer access
-are unchanged.
+**MFS → 3. Add Local content to MFS** opens a File (1) / Directory (2) /
+Cancel (0) menu. **MFS → 5. Download MFS entry to Local** uses the local and
+MFS pickers to choose the paths. **MFS → 8. Move MFS entry** keeps the entry's
+name when you choose its destination folder.
+
+A CAR archive preserves the content blocks and root CID. Export by CID with
+**Files / CID → 7. Export CID as CAR** or from **X → Export CAR** on an MFS
+entry. To restore the content, select the destination node, choose
+**Content Management → Files / CID → 8. Import CAR**, and select the local
+`.car` file. Copy the root CID from the result. To make it visible in MFS,
+use **Content Management → MFS → 4. Copy CID into MFS**, enter
+`/ipfs/<root-cid>`, choose the content type, and select a destination folder
+with **S**. Enter the name to use in MFS.
 
 Connection and main menus support arrow keys, Enter, Escape and direct numeric
 shortcuts. The main menu initially selects the Local - MFS Explorer, not a
 system-changing action. Use `MENU_MODE=numeric` to force text selection;
 non-interactive or incompatible terminals use that fallback automatically.
 The content/node/files/MFS/pins/network/repository/IPNS menus, gateway
-setup and uninstallation also use the shared selector. Text fields and safety
-confirmations remain text input except the inline confirmations described here.
+setup and uninstallation also use the shared menu controls.
 To select option 10 (MFS Flush) with a numeric shortcut,
 type both digits together; arrows and Enter work without a timing requirement.
 The main menu opens the dual-pane browser directly (option 1): local
-files and MFS by default. Press **W** to switch to **MFS / MFS**, with both
-panes on the same connected node. Each mode remembers its two paths while the
+files and MFS by default. Press **W** to switch to **MFS + MFS**. The headings
+`MFS LEFT` and `MFS RIGHT` identify the two panes on the same connected node.
+Each mode remembers its two paths while the
 explorer is open. Switching modes clears marks. Copy and move in MFS / MFS
 operate on references in Kubo, and the explorer checks the destination before
 removing the source of a move.
@@ -428,18 +435,23 @@ Menus and browser panels only update changed screen lines. Idle keyboard
 timeouts do not redraw the terminal; resizing or returning from an action
 restores the complete panel when necessary.
 Interactive menu selection uses the terminal's alternate screen and restores
-the normal screen when selecting or cancelling. Legacy headers are no longer
-printed before migrated menus. Existing scrollback is not erased; forms and
-command output remain on the normal screen.
+the normal screen when selecting or cancelling. Forms and command output
+remain on the normal screen. In the connection and IPNS publishing forms,
+Enter accepts the field and Esc cancels. Password input is hidden.
+
+In **Advanced Tools → 1. Custom IPFS command**, enter a Kubo subcommand and
+space-separated arguments, such as `id` or `files stat /`. Enter runs the
+command. Esc or `0` returns to **Advanced Tools**.
 Finite queries use a persistent, file-backed result viewer: Q/Escape returns,
 arrows/Page Up/Page Down scroll, and Home/End jump to either end. This covers
 node identity/version/statistics/diagnostics, CID links and DAG statistics,
 MFS path information (including browser I), pin lists/verification, network
-lookups/lists, repository queries and IPNS resolution/key lists. Each command
-runs once. Resizing rewraps its snapshot; idle periods do not redraw. Private
+lookups/lists, repository queries, IPNS operations, and short custom commands
+such as `id` and `files stat /`. Each command runs once. Resizing rewraps its
+snapshot and idle periods do not redraw. Private
 temporary files are removed on exit. Without a compatible terminal, output is
-printed normally. Binary previews, streaming/progress and operation summaries
-are not yet migrated to this viewer.
+printed normally. Bandwidth monitoring, installer and service progress, and
+stream-oriented custom commands use live output on the normal screen.
 
 The main interface, console and shared browsers are English-only.
 Pin removal and key deletion collect their case-sensitive CID/key name in the
@@ -451,8 +463,8 @@ PgUp/PgDn scroll the details without losing the selected action.
 
 Gateway/RPC forms (including reset, Caddy reinstall and explicit whole-Caddyfile
 replacement authorisation) retain their existing summaries/warnings and use an
-inline No/Yes selector below them. No alternate screen or form re-execution is
-introduced; credentials are not copied into confirmation metadata.
+inline No/Yes selector below them. Repository garbage collection and sensitive
+MFS actions use the same Left/Right, Enter and Escape controls.
 Numeric/non-interactive terminals retain text fields and inline Y/N prompts:
 only Y or y is affirmative, and empty input means No. Result output, errors,
 commands, rollback and permissions remain unchanged. Explorers, batches and
@@ -472,19 +484,11 @@ while preserving reverse-video selection.
 
 ### Stream-oriented system modules
 
-The Kubo installer now uses `lib/module-ui.sh`: a centered title using the
-shared palette, compact responsive section separators, aligned INFO/OK/WARN/
-ERROR badges and consistent pre-install/final summaries. No alternate screen,
-screen clearing or buffering of external command output is introduced. Existing
-downloads and installation tools keep streaming normally, and the existing
-installation log remains available. Colors are disabled for non-terminal output
-and `NO_COLOR=1`; terminal capability is captured before the existing tee logger.
-Log files can contain color escapes when colors are enabled, as before.
-Other system modules retain their existing presentation pending gradual adoption.
-
-The file menu's first two options add content to IPFS without creating an MFS
-reference. Use option 4 to add a file or directory directly to MFS. Existing
-metadata-preservation flags remain unchanged.
+The Kubo installer, repository setup, daemon setup, Gateway/RPC and Caddy
+scripts, and uninstallers use shared titles, responsive section separators and
+aligned status badges. They print progress and external command output live,
+keeping the terminal scrollback and any existing log files available. Colors
+are disabled for non-terminal output and with `NO_COLOR=1`.
 
 The MFS browser uses a single keyboard-driven Bash panel in ANSI-compatible
 terminals, without dialog. Use arrows (or J/K) to select, Enter to open folders,
@@ -498,10 +502,10 @@ is retained and the operation requires confirmation. Existing names, the root,
 identical paths and directory destinations inside the source are rejected.
 Rename asks only for a new name. Multi-selection is not yet implemented.
 
-The same selector also lists local files/folders for add/import, and selects
-local destination folders for downloads and CAR exports. Output names and CIDs
-are still entered when needed. Selectors only return a path: the calling action
-performs the operation. The numeric selector offers P for a manual path.
+The single-panel file picker selects local and MFS paths for add, import,
+download and export actions. Use the arrows to select an entry, Enter to open
+a folder or select a file, Backspace to go to the parent, S to choose the
+current folder, P to enter an absolute path, and Esc to cancel.
 
 Without a compatible terminal, the numeric browser is used automatically.
 Set `MFS_BROWSER_MODE=numeric` to select it manually. In that mode, use `L/M N`
@@ -518,11 +522,10 @@ the export succeeds. Both operations clean up temporary output on failure.
   - **Privileges:** The script will prompt for `sudo` only when executing system-level changes (service management or binary installations).
 
 ## 📋 Suggested Workflow
-0.  **Connection:** To interact with the IPFS node choose between a local installation(1), remote RPC(3) or local RPC(2) methods.
-1.  **Setup:** Use option 1 and 2 to install the binary and initialize your repository.
-2.  **Launch:** Use option 3 to configure the daemon (enable GC and systemd autostart).
-3.  **Expose:** Use option 4 to link your domain and enable SSL via Caddy.
-4.  **Manage:** Use option 6 to interact with the MFS (Mutable File System) or check network peers.
+1. Choose a direct local connection (**1**), Local RPC (**2**), or Remote RPC (**3**).
+2. In **System Setup**, use **Install IPFS (Kubo)** and **Initialize local repository** to set up a local node.
+3. Open **Set up local node (daemon)** to configure the daemon. Use **Gateway and RPC** to configure Caddy when needed.
+4. Open **Local - MFS Explorer** to manage files or **Node and Network** to inspect the node and its peers.
 
 ## ⚖️ License
 
