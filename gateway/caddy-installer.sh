@@ -5,23 +5,22 @@
 # =============================================================================
 
 set -euo pipefail
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")/../lib" && pwd)/confirm.sh"
 
 # --- Colores ---
-RED='\033[0;31m'
-GREEN='\033[0;32m'
-YELLOW='\033[1;33m'
-CYAN='\033[0;97m'
-NC='\033[0m'
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")/../lib" && pwd)/module-ui.sh"
+ui_module_init 'Caddy Installer'
 
-# --- Funciones Visuales ---
-banner() {
-    echo -e "\n${CYAN}╔══════════════════════════════════════════════════════════════╗"
-    printf "║  %-60s║\n" "$1"
-    echo -e "╚══════════════════════════════════════════════════════════════╝${NC}\n"
-}
-info()    { echo -e "${GREEN}[INFO]${NC}  $1"; }
-warn()    { echo -e "${YELLOW}[WARN]${NC}  $1"; }
-confirm() { local _r; read -p "$(echo -e "${YELLOW}[?]${NC} $1 [s/N]: ")" _r; [[ "${_r,,}" == "s" ]]; }
+RED="$UI_MODULE_ERROR"
+GREEN="$UI_MODULE_OK"
+YELLOW="$UI_MODULE_WARN"
+CYAN="$UI_MODULE_INFO"
+NC="$UI_MODULE_RESET"
+
+banner() { ui_module_section "$1"; }
+info() { ui_module_info "$1"; }
+warn() { ui_module_warn "$1"; }
+confirm() { ui_confirm_inline "$1"; }
 
 # --- Variables de Contexto ---
 user_name="${IPFS_USER:-${SUDO_USER:-$USER}}"
@@ -30,46 +29,47 @@ DATE=$(date +"%Y%m%d-%H%M")
 # =============================================================================
 #  1. ANÁLISIS DE INSTALACIÓN (Idempotencia)
 # =============================================================================
-banner "Análisis de Caddy Server"
+ui_module_header
+banner "Caddy Server Check"
 
 if command -v caddy &>/dev/null; then
     CADDY_VER=$(caddy version | awk '{print $1}')
-    info "Caddy ya está presente en el sistema."
-    echo -e "  - Versión: ${CYAN}$CADDY_VER${NC}"
+    info "Caddy is already installed on this system."
+    echo -e "  - Version: ${CYAN}$CADDY_VER${NC}"
     
     if systemctl is-active --quiet caddy; then
-        echo -e "  - Estado:  ${GREEN}Servicio Activo${NC}"
+        echo -e "  - Status:  ${GREEN}Service active${NC}"
     else
-        echo -e "  - Estado:  ${RED}Servicio Inactivo/Detenido${NC}"
+        echo -e "  - Status:  ${RED}Service inactive/stopped${NC}"
     fi
     echo ""
-    if ! confirm "¿Deseas forzar la reinstalación o actualizar repositorios?"; then
-        info "Saltando instalación. Caddy ya está listo."
+    if ! confirm "Force reinstallation or update repositories?"; then
+        info "Skipping installation. Caddy is already ready."
         exit 0
     fi
 else
-    info "Caddy no detectado. Iniciando proceso de instalación oficial..."
+    info "Caddy was not found. Starting the official installation..."
 fi
 
 # =============================================================================
 #  2. CONFIGURACIÓN DE REPOSITORIOS
 # =============================================================================
-banner "Configurando Repositorios"
+banner "Configuring Repositories"
 
-info "Instalando dependencias de transporte y llaves..."
+info "Installing transport and key-management dependencies..."
 sudo apt update
 sudo apt install -y debian-keyring debian-archive-keyring apt-transport-https curl gnupg
 
 # Instalación de la llave oficial de Caddy
 if [ ! -f /usr/share/keyrings/caddy-stable-archive-keyring.gpg ]; then
-    info "Descargando llave GPG de Caddy..."
+    info "Downloading the Caddy GPG key..."
     curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/gpg.key' | \
     sudo gpg --dearmor -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg --yes
 fi
 
 # Configuración del source list
 if [ ! -f /etc/apt/sources.list.d/caddy-stable.list ]; then
-    info "Agregando repositorio oficial a sources.list.d..."
+    info "Adding the official repository to sources.list.d..."
     curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt' | \
     sudo tee /etc/apt/sources.list.d/caddy-stable.list >/dev/null
 fi
@@ -77,41 +77,41 @@ fi
 # =============================================================================
 #  3. INSTALACIÓN DEL BINARIO
 # =============================================================================
-banner "Ejecutando Instalación"
+banner "Running Installation"
 
-info "Actualizando índices de paquetes..."
+info "Updating package indexes..."
 sudo apt update
 
-info "Instalando Caddy..."
+info "Installing Caddy..."
 sudo apt install -y caddy
 
 # =============================================================================
 #  4. GESTIÓN DEL SERVICIO
 # =============================================================================
-banner "Configuración de Servicio"
+banner "Service Configuration"
 
 if [[ -d /run/systemd/system ]]; then
-    info "Habilitando Caddy en Systemd para arranque automático..."
+    info "Enabling Caddy autostart with systemd..."
     sudo systemctl enable caddy
     sudo systemctl start caddy
     
     # Verificación rápida
     if systemctl is-active --quiet caddy; then
-        info "Servicio Caddy: ${GREEN}OK${NC}"
+        info "Caddy service: ${GREEN}OK${NC}"
     else
-        warn "Caddy instalado pero el servicio no inició. Verifica con 'journalctl -u caddy'"
+        warn "Caddy is installed, but the service did not start. Check 'journalctl -u caddy'"
     fi
 else
-    warn "Systemd no detectado. Deberás iniciar Caddy manualmente:"
+    warn "Systemd was not detected. Start Caddy manually:"
     echo -e "${CYAN}  sudo caddy run --config /etc/caddy/Caddyfile &${NC}"
 fi
 
 # =============================================================================
 #  5. FINALIZACIÓN
 # =============================================================================
-banner "¡Caddy Instalado!"
-info "El binario está listo en: ${CYAN}$(which caddy)${NC}"
-info "Versión: ${GREEN}$(caddy version | awk '{print $1}')${NC}"
+banner "Caddy Installed!"
+info "The binary is ready at: ${CYAN}$(which caddy)${NC}"
+info "Version: ${GREEN}$(caddy version | awk '{print $1}')${NC}"
 echo ""
-info "Nota: El Caddyfile en /etc/caddy/Caddyfile se mantiene intacto."
-info "Usa las siguientes subopciones para configurar el Proxy Inverso y CORS."
+info "Note: /etc/caddy/Caddyfile is kept intact."
+info "Use the following sub-options to configure the reverse proxy and CORS."

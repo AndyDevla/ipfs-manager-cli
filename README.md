@@ -22,7 +22,7 @@ ipfs-manager
 │   └── ipfs-installer.sh      # Binary installation & architecture detection
 ├── main.sh                    # Main entry point & menu system
 ├── node
-│   └── daemon.sh              # Daemon configuration & systemd service setup
+│   └── daemon.sh              # Daemon configuration: systemd or limited processes
 ├── repo
 │   └── init.sh                # Repository initialization and tuning
 ├── status
@@ -75,6 +75,443 @@ chmod +x main.sh
 ```
 
 ## 🛠 Requirements
+
+### CLI connection and tests
+
+After connection setup, `main.sh` opens the new hierarchy:
+
+```text
+IPFS Manager
+  1  Local - MFS Explorer
+  2  Content Management
+       Files / CID, MFS, Pins, IPNS and keys
+  3  Node and Network
+       Node information, Network / Swarm, local services and status
+  4  Repository
+  5  System Setup
+       Install Kubo, initialize repository, daemon, Gateway/RPC, uninstall
+  6  Advanced Tools
+       Custom IPFS command
+  0  Back to connection setup
+```
+
+The explorer is initially highlighted but does not open automatically. It has
+one entry point, at the main menu, and returns directly there. Existing
+operational submenus retain their actions; there is no parallel classic console.
+Running `bash cli/ipfs-cli.sh` independently opens the same management hierarchy
+with an Exit entry instead of returning to connection setup. Sourcing that file
+loads functions only, without starting menus or querying a node.
+
+After selecting a connection in `main.sh`, a read-only identity check runs
+before the main menu opens. Each attempt has a separate 5-second process
+deadline (requires `timeout`) and Kubo request timeout; it does not change
+`IPFS_COMMAND_TIMEOUT` for normal operations. Direct local checks explicitly
+use the daemon endpoint in the selected repository's `api` file, rather than
+accepting an offline local identity. A missing API file leaves the connection
+unverified; start the daemon or choose Local RPC. Checks for another selected
+user use non-interactive sudo and fail safely if authorization is unavailable.
+
+Successful checks show **Connected** in the main menu without another prompt.
+Failures offer Retry, Back, Continue without verification, and optional error
+details with credentials redacted. Continuing shows **Unverified**. This is an
+initial check, not continuous health monitoring; the standalone CLI starts
+unverified because it does not run connection setup.
+
+System Setup and Services/Status affect **this local machine**, not the remote
+node. With a remote connection, each local action requires an explicit warning
+confirmation. Remote API/authentication settings are removed from the local
+script's environment, while the selected local user is retained. System menus
+remain accessible when the Kubo client is not installed; node operations explain
+that the client is required. Installer/uninstaller scripts retain their checks.
+
+Node operations use the installed Kubo client. Connection arguments are
+passed separately through `IPFS_USER`, `API` and `AUTH`; `IPFS_CMD` is not parsed
+by the console. Without these variables, it uses the current user's local node.
+Optionally set `IPFS_COMMAND_TIMEOUT` (for example, `10s`) to limit commands;
+by default transfers and monitoring commands have no additional timeout.
+
+Run the client wrapper tests without accessing a real node:
+
+```bash
+bash tests/client-test.sh
+bash tests/gateway-config-test.sh
+bash tests/files-test.sh
+bash tests/download-progress-test.sh
+bash tests/mfs-ui-test.sh
+bash tests/mfs-keys-test.sh
+bash tests/selectors-test.sh
+bash tests/menu-test.sh
+bash tests/inline-confirm-test.sh
+bash tests/screen-test.sh
+bash tests/results-test.sh
+bash tests/theme-test.sh
+bash tests/module-ui-test.sh
+bash tests/service-control-test.sh
+bash tests/daemon-config-test.sh
+bash tests/dual-pane-ui-test.sh
+bash tests/dual-pane-batch-test.sh
+bash tests/manager-menus-test.sh
+bash tests/content-menu-routing-test.sh
+bash tests/node-network-routing-test.sh
+bash tests/system-info-test.sh
+# Optional terminal integration test (Python 3, no real node access):
+python3 tests/mfs-terminal-test.py
+python3 tests/menu-terminal-test.py
+python3 tests/cli-menus-test.py
+python3 tests/main-routing-test.py
+python3 tests/connection-probe-test.py
+python3 tests/ui-idle-test.py
+python3 tests/node-result-test.py
+python3 tests/system-info-terminal-test.py
+python3 tests/results-terminal-test.py
+python3 tests/confirmation-terminal-test.py
+python3 tests/system-language-test.py
+python3 tests/module-ui-terminal-test.py
+python3 tests/services-terminal-test.py
+python3 tests/sensitive-menu-terminal-test.py
+python3 tests/gateway-inline-terminal-test.py
+python3 tests/service-process-test.py
+python3 tests/service-adoption-test.py
+python3 tests/daemon-terminal-test.py
+python3 tests/dual-pane-terminal-test.py
+python3 tests/dual-pane-transfer-terminal-test.py
+python3 tests/dual-pane-batch-terminal-test.py
+python3 tests/dual-pane-state-terminal-test.py
+```
+
+The custom-command menu accepts space-separated arguments, not shell syntax or
+quoted paths. Use the dedicated file/MFS menus for paths containing spaces.
+
+Gateway/RPC setup preserves unrelated API settings and existing Swarm listeners.
+RPC-only setup does not change Swarm; gateway setup adds its WebSocket listener
+only if missing. Caddy setup asks for explicit approval before replacing an
+unmanaged Caddyfile and validates it before starting services. It does not yet
+merge existing sites or use separate snippets. The combined mode still shares
+an origin: prefer a dedicated RPC host, VPN or SSH tunnel for administration.
+The reset option (`gateway/disable.sh`) still restores defaults; it is not a
+selective undo of these setup operations.
+
+### Node and Network
+
+This category distinguishes **Node information (connected node)** and
+**Network / Swarm (connected node)** from **Local services and status (this
+machine)**. The latter opens the shared keyboard-navigable service menu and retains
+the extra local-machine warning when a remote connection is selected.
+
+Local Services and Status shows the service manager, Kubo/Caddy states and the
+proxy mode detected from the local Caddyfile (configuration, not a connectivity
+test). Configurations without a recognised Gateway/RPC upstream display
+`Disabled`; unreadable configurations display `Unknown`. This does not test
+whether other custom Caddy sites are active.
+Options 1–2 toggle Start/Stop, 3–4 restart individual services, and 5–6 stop/start
+both and disable/enable startup at boot. Back is selected by default. Use arrows,
+Enter, number shortcuts or Escape; `R` refreshes service/proxy information.
+Service states are colored: running is green, stopped/unmanaged is yellow and
+failures are red; disabled proxy configuration is muted. `NO_COLOR` retains
+plain status text.
+Status is queried only on entry, refresh and after an action, not periodically.
+Stop, Restart and combined actions require confirmation in the same menu footer;
+service/proxy status and the selected action stay visible. `No` is selected by
+default; use Left/Right and Enter, or Escape to cancel without leaving the menu.
+Selecting Yes alone does not execute anything until Enter is pressed. Numeric
+or incompatible terminals retain an inline Y/N text prompt, defaulting to No.
+Restart never
+starts a stopped service or changes its boot configuration. Successful actions
+return directly to the refreshed menu without a result screen. Failed actions
+retain their command output and errors in the result viewer.
+
+With accessible systemd units, actions use the system service manager. Without
+systemd, the limited Linux backend stops/restarts processes with a verified
+PID/start time/UID/executable/command-line identity. Caddy remains limited to
+processes launched by this manager. Kubo can also recognise a unique externally
+started `ipfs daemon` for the selected user, installed executable and repository.
+The simple launch form, optionally with `--enable-gc[=true|false]`, is supported;
+unrecognised flags, multiple candidates or unreadable identities/environments
+are refused. Unverifiable external processes remain `Unmanaged`.
+Concurrent limited-mode actions are locked; a stop that cannot be confirmed
+never proceeds to a restart or force-kill. Kubo shutdown allows up to 30 seconds
+for a graceful exit, signals only the verified PID once and leaves a still-live
+process untouched after the timeout. Refresh recognises later exits, including
+zombies, without claiming that a live process has stopped. A well-formed Kubo
+record whose process incarnation has ended (including PID reuse) is retired
+under the action lock before the next action. Invalid/unreadable records still
+block control. Menu refresh/discovery does not write metadata; externally
+started Kubo is registered only when an action is selected and verified again.
+Its repository and GC choice are retained for subsequent starts/restarts.
+The private records/logs live in
+`~/.ipfs-manager-cli-services` (or `/run/ipfs-manager-cli-services` for root).
+Limited starts run Kubo as the selected local IPFS user and Caddy as the current
+effective user; successful launch only confirms the process, not readiness.
+Combined boot actions remain visible but unavailable without systemd.
+OpenRC/runit integration is not provided; systems with unavailable systemd
+management do not silently fall back to process control. The dummy-process test
+uses a temporary executable and requires `cc`; other service tests use simulations.
+
+The daemon configuration screen uses the same backend. On Linux without
+systemd (including Cloud Shell-like environments), it starts a verified local
+process instead of calling `systemctl` and does not offer unsupported autostart.
+The selected GC setting and repository path are saved privately for subsequent
+limited-mode starts/restarts from the service menu. Unverifiable processes are
+never adopted or killed. This mode requires Linux `/proc`,
+`pgrep`, `flock`, `sha256sum` and standard Unix utilities.
+
+Daemon configuration reports success only after the process/service is running
+and a bounded `id` query succeeds against the selected repository's local API.
+It requires `timeout`; a remote endpoint in the repository's `api` file is not
+queried. Launch/readiness failures retain the actual error or daemon log, do
+not claim success and do not assume a repository ownership problem. A readiness
+timeout leaves the process alone for inspection. This confirms local API
+readiness, not Internet connectivity or availability of content blocks.
+Google Cloud Shell itself has not been tested here; checks use a simulated
+no-systemd environment and temporary dummy processes, not a live IPFS node.
+Processes are not guaranteed to survive Cloud Shell suspension or restart.
+
+| Key | Node Information | Network / Swarm |
+| --- | --- | --- |
+| 1 | Node identity | Connected peers |
+| 2 | IPFS version | Node addresses |
+| 3 | Bitswap statistics | Find peer |
+| 4 | Connected node system information | Find CID providers |
+| 5 | Active node commands | List bootstrap peers |
+| 6 | Monitor bandwidth | Connect to peer |
+| 7 | — | Disconnect peer |
+| 8 | — | Ping peer |
+| 0 | Back | Back |
+
+Repository statistics now has a single menu entry under **Repository → 1**.
+Bandwidth and Ping keep their original commands and text-based operation;
+their options/output indicate Ctrl+C to stop. This reordering does not change
+the existing connection forms, command arguments or service actions.
+
+Connected node system information formats the single `diag sys` response into
+Node, Platform/Runtime, Storage, Memory, Network and Environment sections.
+Disk capacities show human-readable sizes alongside the reported byte counts;
+memory fields and filesystem type retain their reported values without guessed
+units or type decoding. Additional fields are retained. In the result viewer,
+`R` toggles the readable report and original JSON snapshot without querying the
+node again; scrolling, Home/End and Q/Escape remain available. Unrecognised
+output, missing `jq`, formatting failures and command errors fall back to the
+original output, preserving the command's exit status.
+
+### Files and MFS
+
+Content Management separates CID-oriented operations from MFS paths. The
+submenus use the following numeric keys (these replace the previous numbering):
+
+| Key | Files / CID | MFS |
+| --- | --- | --- |
+| 1 | Add local file to IPFS | Browse MFS |
+| 2 | Add local directory to IPFS | Create MFS directory |
+| 3 | Download CID to Local | Add Local content to MFS |
+| 4 | Read CID content | Copy CID into MFS |
+| 5 | List CID links | Download MFS entry to Local |
+| 6 | CID DAG statistics | MFS path information / CID |
+| 7 | Export CID as CAR | Read MFS file |
+| 8 | Import CAR | Move MFS entry |
+| 9 | — | Delete MFS entry |
+| 10 | — | Flush MFS |
+| 0 | Back | Back |
+
+Add Local content to MFS opens a File (1) / Directory (2) / Cancel (0) selector.
+It and Download MFS entry to Local retain their existing selection forms,
+import/pinning arguments and download safeguards; only their menu location
+changed. Move MFS entry retains the name when choosing a destination directory;
+it does not add a rename operation. Pins, IPNS and the direct explorer access
+are unchanged.
+
+Connection and main menus support arrow keys, Enter, Escape and direct numeric
+shortcuts. The main menu initially selects the Local - MFS Explorer, not a
+system-changing action. Use `MENU_MODE=numeric` to force text selection;
+non-interactive or incompatible terminals use that fallback automatically.
+The content/node/files/MFS/pins/network/repository/IPNS menus, gateway
+setup and uninstallation also use the shared selector. Text fields and safety
+confirmations remain text input except the inline confirmations described here.
+To select option 10 (MFS Flush) with a numeric shortcut,
+type both digits together; arrows and Enter work without a timing requirement.
+The main menu opens the dual-pane browser directly (option 1): local
+files and MFS by default. Press **W** to switch to **MFS / MFS**, with both
+panes on the same connected node. Each mode remembers its two paths while the
+explorer is open. Switching modes clears marks. Copy and move in MFS / MFS
+operate on references in Kubo, and the explorer checks the destination before
+removing the source of a move.
+
+Press **X** on an MFS file or directory to open its actions: share a link,
+publish to IPNS, copy its CID, inspect it, manage its pin, download, export
+CAR, rename, or delete. Publishing lets you choose or create a key. For an
+existing key, the explorer shows the current target and checks it again
+after confirmation. It stops when it cannot verify the previous target.
+
+Press **G** to set the optional HTTPS sharing gateway for this connection
+or use **Set sharing gateway** in the actions menu. The gateway is stored
+separately from the RPC address. Sharing offers the HTTPS gateway first
+when configured, plus native `ipfs://` and `ipns://` links. Generating a link
+does not check retrieval.
+
+**B** creates a folder and **E** renames the selected entry. **I** shows
+details, **P** previews up to 8 KiB of UTF-8 text (Python 3 required), and
+**Y** copies the CID of an MFS entry or displays it for manual copying.
+In numeric mode use `W`, `G`, `X M 2`, `MK L`, `RN M 2`, `I M 2`,
+`P L 2` and `Y M 2`.
+
+In Local / MFS, the browser shows local
+directories on the left and MFS on the right. The local panel starts in `$HOME`
+by default; callers can provide another initial path. Tab changes focus, Enter opens
+directories, and a `DIR ..` row in each non-root panel opens its parent;
+Backspace does the same and Q/Escape returns. `N`, `T` and `Z` sort the focused
+panel by name, type and size; `S` reverses that sort. The initial provider order
+is preserved until sorting is requested. `C` copies the selected file or directory
+between Local and MFS; `M` moves it after confirmation. `D` deletes the selected
+entry from the active panel after a separate confirmation. Folder deletion is
+explicitly recursive; Local symlinks are removed as links without following their
+targets. MFS deletion removes only the MFS reference; it does not immediately
+free space or run garbage collection. In the interactive dual-pane browser,
+Space toggles a mark on the current entry, `A` marks all visible entries, `U`
+clears all marks in the active panel, and `V` inverts the visible marks.
+Marked names display `[*]`; the panel heading counts all marked entries and
+those hidden by the current filter. Marks are independent in each panel,
+survive search changes and sorting, and clear when changing folders.
+Parent rows and unsupported entry types cannot be marked.
+
+With marks, `C`, `M` and `D` operate on the marked batch, including hidden marks;
+without marks they retain their single-entry behavior. Copy batches start
+without an initial confirmation. Move/delete batches keep a brief confirmation
+with entry/folder/link counts and hidden entries; `V` optionally opens a
+scrollable name review, then `Y` confirms (anything else cancels). Batch deletion
+explicitly authorizes recursive removal of folders. Links may be marked for
+deletion, but copy/move requires excluding links or cancelling the batch.
+Existing destinations offer skip, skip all remaining conflicts, or cancel the
+remainder; replacing/merging is never offered. Errors do not stop the rest of
+the batch. Fully successful batches show only a summary in the footer until
+the next keypress, with no extra results screen. If errors, skips or unprocessed entries remain, a detailed
+results screen lists completed, failed, skipped and unprocessed names;
+only successes are unmarked, while pending marks remain if the entry exists.
+During a batch, Q/Escape finishes the current entry and stops before the next;
+completed operations are not rolled back. The numeric fallback retains its
+single-entry actions.
+
+Existing destination names are never overwritten,
+and symlinks and parent rows cannot be transferred. A transfer
+attempt refreshes both panels; if a refresh fails, each keeps its last valid
+listing. In the interactive dual-pane view, single-file transfers show a
+percentage in the shortcut footer and keep the completed 100% visible until the
+next keypress. Single-file MFS downloads measure both `content` and Kubo's numeric
+temporary payloads, displaying received bytes and a percentage when the total
+is known. Logs are excluded and overlapping temporary/final files are not
+double-counted. After 30 seconds without byte growth, `No advance: Ns` shows
+the elapsed time; growth clears that notice. It neither diagnoses missing
+blocks nor cancels the download. Progress stays below 100% until the entry is
+successfully saved to its destination. Directory transfers show an indeterminate
+copy state rather than estimating a total with extra recursive queries.
+`F` filters the active panel's current folder by a partial, case-insensitive
+name match; it does not search subfolders or make extra MFS queries. Enter an
+empty query to clear it, or press Escape while the filter is active. The
+non-interactive browser accepts `F L <text>` or `F M <text>`; omit the text to
+clear that panel's filter.
+Both dual-pane layouts show a contextual status below the shortcuts for the
+active panel: entry position (excluding `..`), marked/hidden counts, and the
+current filter with its match count. Short marking/action hints appear when
+space permits. The horizontal layout uses one status line; the stacked layout
+can use a second spare row without reducing either listing. Progress, errors
+and operation results temporarily replace the normal status. All status data
+comes from the loaded listings, without extra Local scans or MFS queries.
+Local symlinks are shown but not followed. After visiting an MFS directory with
+at least 1,000 entries, an advisory remains on screen until Enter is pressed; the
+threshold is only a guide, not an indication that Kubo will necessarily remain
+slow. If it does, restarting from Service & Status Manager briefly disconnects
+the node. Narrow terminals use a stacked two-panel layout; the existing MFS
+browser remains unchanged.
+Menus use a centered blue title, cyan context, full-row highlighting and a
+separate return/cancel entry. Sensitive actions have a red `[!]` marker, also
+visible without color (`NO_COLOR=1`). Long menus scroll to keep the selection
+visible in smaller terminals.
+Menus and browser panels only update changed screen lines. Idle keyboard
+timeouts do not redraw the terminal; resizing or returning from an action
+restores the complete panel when necessary.
+Interactive menu selection uses the terminal's alternate screen and restores
+the normal screen when selecting or cancelling. Legacy headers are no longer
+printed before migrated menus. Existing scrollback is not erased; forms and
+command output remain on the normal screen.
+Finite queries use a persistent, file-backed result viewer: Q/Escape returns,
+arrows/Page Up/Page Down scroll, and Home/End jump to either end. This covers
+node identity/version/statistics/diagnostics, CID links and DAG statistics,
+MFS path information (including browser I), pin lists/verification, network
+lookups/lists, repository queries and IPNS resolution/key lists. Each command
+runs once. Resizing rewraps its snapshot; idle periods do not redraw. Private
+temporary files are removed on exit. Without a compatible terminal, output is
+printed normally. Binary previews, streaming/progress and operation summaries
+are not yet migrated to this viewer.
+
+The main interface, console and shared browsers are English-only.
+Pin removal and key deletion collect their case-sensitive CID/key name in the
+existing menu footer, then show the exact target (escaped for safe display)
+and consequences before confirmation. No/Yes defaults to No; choose with
+Left/Right and press Enter, or cancel with Escape. Empty input cancels safely.
+Long targets/warnings wrap inside the menu; when they cannot all fit,
+PgUp/PgDn scroll the details without losing the selected action.
+
+Gateway/RPC forms (including reset, Caddy reinstall and explicit whole-Caddyfile
+replacement authorisation) retain their existing summaries/warnings and use an
+inline No/Yes selector below them. No alternate screen or form re-execution is
+introduced; credentials are not copied into confirmation metadata.
+Numeric/non-interactive terminals retain text fields and inline Y/N prompts:
+only Y or y is affirmative, and empty input means No. Result output, errors,
+commands, rollback and permissions remain unchanged. Explorers, batches and
+other installer confirmations are not part of this migration.
+Installation, repository and daemon scripts also use English messages.
+Destructive uninstallers retain stronger final confirmation:
+type `YES` exactly; a single Y is not sufficient. Optional repository/service
+removal uses Y/N. Commands, config keys, node data and output from external
+system utilities are not translated. Spanish source comments may remain.
+
+`lib/theme.sh` defines the shared palette: blue titles, cyan navigation,
+green success, yellow warnings, red errors/destructive actions and gray help.
+Text badges keep meaning without color. Menu sensitivity is explicit metadata
+(a `!` before the internal option key), independent of label language; the
+dispatch key is returned without that prefix. `NO_COLOR=1` disables colors
+while preserving reverse-video selection.
+
+### Stream-oriented system modules
+
+The Kubo installer now uses `lib/module-ui.sh`: a centered title using the
+shared palette, compact responsive section separators, aligned INFO/OK/WARN/
+ERROR badges and consistent pre-install/final summaries. No alternate screen,
+screen clearing or buffering of external command output is introduced. Existing
+downloads and installation tools keep streaming normally, and the existing
+installation log remains available. Colors are disabled for non-terminal output
+and `NO_COLOR=1`; terminal capability is captured before the existing tee logger.
+Log files can contain color escapes when colors are enabled, as before.
+Other system modules retain their existing presentation pending gradual adoption.
+
+The file menu's first two options add content to IPFS without creating an MFS
+reference. Use option 4 to add a file or directory directly to MFS. Existing
+metadata-preservation flags remain unchanged.
+
+The MFS browser uses a single keyboard-driven Bash panel in ANSI-compatible
+terminals, without dialog. Use arrows (or J/K) to select, Enter to open folders,
+Backspace to go up, I for information, C to copy, M to move, R to rename, D to
+delete with confirmation, G to download, L to refresh and Q/Escape to leave.
+Page Up/Down and Home/End navigate long lists. Actions apply to the highlighted
+entry, including directories; deleting does not require entering its path.
+Copy/move open the same panel to select an MFS destination folder: Enter opens
+folders, S selects the current folder and Q/Escape cancels. The original name
+is retained and the operation requires confirmation. Existing names, the root,
+identical paths and directory destinations inside the source are rejected.
+Rename asks only for a new name. Multi-selection is not yet implemented.
+
+The same selector also lists local files/folders for add/import, and selects
+local destination folders for downloads and CAR exports. Output names and CIDs
+are still entered when needed. Selectors only return a path: the calling action
+performs the operation. The numeric selector offers P for a manual path.
+
+Without a compatible terminal, the numeric browser is used automatically.
+Set `MFS_BROWSER_MODE=numeric` to select it manually. In that mode, use `L/M N`
+to browse entry N, or `C/M L/M N` to copy/move entry N between panels; moves
+require confirmation. Directory sizes require the information action; the
+listing does not calculate cumulative sizes.
+
+Downloads require a new output path and are staged before moving to their final
+destination. CAR exports ask before replacing a file, and replace it only after
+the export succeeds. Both operations clean up temporary output on failure.
 
   - **OS:** Linux (Debian/Ubuntu highly recommended).
   - **Dependencies:** `curl`, `jq`.

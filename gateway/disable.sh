@@ -6,23 +6,22 @@
 # =============================================================================
 
 set -euo pipefail
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")/../lib" && pwd)/confirm.sh"
 
 # --- Colores ---
-RED='\033[0;31m'
-GREEN='\033[0;32m'
-YELLOW='\033[1;33m'
-CYAN='\033[0;97m'
-NC='\033[0m'
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")/../lib" && pwd)/module-ui.sh"
+ui_module_init 'Disable Gateway and RPC'
 
-# --- Funciones Visuales ---
-banner() {
-    echo -e "\n${CYAN}╔══════════════════════════════════════════════════════════════╗"
-    printf "║  %-60s║\n" "$1"
-    echo -e "╚══════════════════════════════════════════════════════════════╝${NC}\n"
-}
-info()    { echo -e "${GREEN}[INFO]${NC}  $1"; }
-warn()    { echo -e "${YELLOW}[WARN]${NC}  $1"; }
-confirm() { local _r; read -p "$(echo -e "${YELLOW}[?]${NC} $1 [s/N]: ")" _r; [[ "${_r,,}" == "s" ]]; }
+RED="$UI_MODULE_ERROR"
+GREEN="$UI_MODULE_OK"
+YELLOW="$UI_MODULE_WARN"
+CYAN="$UI_MODULE_INFO"
+NC="$UI_MODULE_RESET"
+
+banner() { ui_module_section "$1"; }
+info() { ui_module_info "$1"; }
+warn() { ui_module_warn "$1"; }
+confirm() { ui_confirm_inline "$1"; }
 
 # --- Variables de Contexto ---
 user_name="${IPFS_USER:-${SUDO_USER:-$USER}}"
@@ -33,7 +32,8 @@ CONFIG_PATH="$IPFS_PATH/config"
 # =============================================================================
 #  1. DETECCIÓN ROBUSTA DE INIT
 # =============================================================================
-banner "Reversión de Configuración: Modo Default"
+ui_module_header
+banner "Configuration Reset: Default Mode"
 
 if [[ -d /run/systemd/system ]] || grep -q "systemd" <(ps -p 1 -o comm= 2>/dev/null); then
     INIT_SYSTEM="systemd"
@@ -42,44 +42,44 @@ else
 fi
 
 if ! command -v jq &>/dev/null; then
-    info "Instalando jq para edición de archivos..."
+    info "Installing jq for file editing..."
     sudo apt update && sudo apt install -y jq
 fi
 
-echo -e "  - Sistema de Init detectado: ${YELLOW}$INIT_SYSTEM${NC}"
-echo -e "  ${YELLOW}Esta acción restaurará los valores de red y el Caddyfile.${NC}\n"
+echo -e "  - Detected init system: ${YELLOW}$INIT_SYSTEM${NC}"
+echo -e "  ${YELLOW}This action restores network defaults and the Caddyfile.${NC}\n"
 
-if ! confirm "¿Deseas proceder con la restauración?"; then
+if ! confirm "Proceed with the reset?"; then
     exit 0
 fi
 
 # =============================================================================
 #  2. GESTIÓN DE SERVICIO CADDY
 # =============================================================================
-banner "Gestión de Caddy Server"
+banner "Caddy Server Management"
 
 if [[ "$INIT_SYSTEM" == "systemd" ]]; then
     if systemctl is-active --quiet caddy; then
-        info "Caddy está activo."
-        if confirm "¿Deseas detener y deshabilitar Caddy?"; then
+        info "Caddy is active."
+        if confirm "Stop and disable Caddy?"; then
             sudo systemctl stop caddy
             sudo systemctl disable caddy
-            info "Caddy desactivado."
+            info "Caddy disabled."
         fi
     fi
 else
-    warn "No se detectó systemd. Si Caddy está corriendo, deberás detenerlo manualmente."
+    warn "Systemd was not detected. Stop Caddy manually if it is running."
 fi
 
 # =============================================================================
 #  3. APLICACIÓN DE CAMBIOS (IPFS & CADDYFILE)
 # =============================================================================
-banner "Restaurando Archivos de Configuración"
+banner "Restoring Configuration Files"
 
 rollback() {
     local exit_code=$?
     if [ $exit_code -ne 0 ]; then
-        warn "¡Error detectado! Revirtiendo cambios en el config..."
+        warn "Error detected! Reverting configuration changes..."
         [ -f "${CONFIG_PATH}.bak" ] && sudo cp "${CONFIG_PATH}.bak" "$CONFIG_PATH"
     fi
     exit $exit_code
@@ -87,19 +87,19 @@ rollback() {
 trap rollback ERR
 
 # --- Backup y Parada de IPFS ---
-info "Creando backup de seguridad..."
+info "Creating a backup..."
 sudo cp "$CONFIG_PATH" "${CONFIG_PATH}.bak"
 
 if [[ "$INIT_SYSTEM" == "systemd" ]]; then
     if systemctl is-active --quiet ipfs; then
-        info "Deteniendo servicio IPFS para edición segura..."
+        info "Stopping IPFS for safe editing..."
         sudo systemctl stop ipfs
         sleep 1
     fi
 fi
 
 # --- Reset de IPFS Addresses via JQ ---
-info "Restaurando .Addresses.Swarm en el .config..."
+info "Restoring .Addresses.Swarm in the config..."
 
 SWARM_DEFAULTS='[
   "/ip4/0.0.0.0/tcp/4001",
@@ -117,7 +117,7 @@ sudo mv "${CONFIG_PATH}.tmp" "$CONFIG_PATH"
 sudo chown "$user_name:$user_name" "$CONFIG_PATH"
 
 # --- Reset de Caddyfile ---
-info "Restaurando Caddyfile a valores de fábrica..."
+info "Restoring the default Caddyfile..."
 CADDY_DEFAULT=$(cat <<EOF
 # The Caddyfile is an easy way to configure your Caddy web server.
 #
@@ -152,19 +152,19 @@ echo "$CADDY_DEFAULT" | sudo tee /etc/caddy/Caddyfile > /dev/null
 # =============================================================================
 #  4. REINICIO Y FINALIZACIÓN
 # =============================================================================
-banner "Reinicio de Sistema"
+banner "Restarting Services"
 
 if [[ "$INIT_SYSTEM" == "systemd" ]]; then
-    info "Iniciando IPFS..."
+    info "Starting IPFS..."
     sudo systemctl start ipfs
     
     if systemctl is-enabled --quiet caddy; then
-        info "Reiniciando Caddy..."
+        info "Restarting Caddy..."
         sudo systemctl restart caddy
     fi
 else
-    info "Configuración de archivos completada."
-    warn "Como no se detectó systemd, reinicia IPFS manualmente si es necesario."
+    info "File configuration completed."
+    warn "Systemd was not detected; restart IPFS manually if needed."
 fi
 
-banner "¡Reversión Completada!"
+banner "Reset Completed!"

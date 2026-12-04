@@ -6,57 +6,55 @@
 set -euo pipefail
 
 # --- Colores y Estética ---
-RED='\033[0;31m'
-GREEN='\033[0;32m'
-YELLOW='\033[1;33m'
-CYAN='\033[0;36m'
-BOLD='\033[1m'
-NC='\033[0m'
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")/../lib" && pwd)/module-ui.sh"
+ui_module_init 'Kubo Uninstaller'
 
-# --- Funciones de Utilidad ---
-banner() {
-    echo -e "\n${CYAN}╔══════════════════════════════════════════════════════════════╗"
-    printf "║  %-60s║\n" "$1"
-    echo -e "╚══════════════════════════════════════════════════════════════╝${NC}\n"
-}
+RED="$UI_MODULE_ERROR"
+GREEN="$UI_MODULE_OK"
+YELLOW="$UI_MODULE_WARN"
+CYAN="$UI_MODULE_INFO"
+NC="$UI_MODULE_RESET"
 
-info()    { echo -e "${GREEN}[INFO]${NC}  $1"; }
-warn()    { echo -e "${YELLOW}[WARN]${NC}  $1"; }
-error()   { echo -e "${RED}[ERROR]${NC} $1"; }
-removed() { echo -e "${RED}[ELIMINADO]${NC} $1"; }
+banner() { ui_module_section "$1"; }
+
+info() { ui_module_info "$1"; }
+warn() { ui_module_warn "$1"; }
+error() { ui_module_error "$1"; }
+removed() { echo -e "${RED}[REMOVED]${NC} $1"; }
 
 confirm_keyword() {
     local _r
-    read -p "$(echo -e "${YELLOW}[?]${NC} ¿Confirmas la desinstalación total? [Escribe 'SÍ' para proceder]: ")" _r
-    [[ "$_r" == "SÍ" ]]
+    read -r -p "$(echo -e "${YELLOW}[?]${NC} Confirm full uninstallation? [type 'YES' to proceed]: ")" _r
+    [[ "$_r" == "YES" ]]
 }
 
 # =============================================================================
 #  1. PRE-REQUISITOS Y DETECCIÓN
 # =============================================================================
 if [[ "$EUID" -ne 0 ]]; then
-    error "Este script debe ejecutarse con sudo o como root."
+    error "This script must run with sudo or as root."
     exit 1
 fi
 
 LOG_FILE="/tmp/ipfs-uninstall-$(date +%Y%m%d-%H%M).log"
 exec > >(tee -a "$LOG_FILE") 2>&1
 
-banner "Fase de Configuración: Desinstalador IPFS"
+ui_module_header
+banner "Setup: IPFS Uninstaller"
 
 # Detectar Usuario
 DEFAULT_USER="${SUDO_USER:-$USER}"
-read -p "$(echo -e "${CYAN}[>]${NC} Usuario que gestionaba IPFS [$DEFAULT_USER]: ")" user_name
+read -r -p "$(echo -e "${CYAN}[>]${NC} User that managed IPFS [$DEFAULT_USER]: ")" user_name
 user_name="${user_name:-$DEFAULT_USER}"
 
 USER_HOME=$(getent passwd "$user_name" | cut -d: -f6 || echo "")
 if [[ -z "$USER_HOME" ]]; then
-    error "No se pudo encontrar el home del usuario '$user_name'."
+    error "Could not find the home directory for user '$user_name'."
     exit 1
 fi
 
 # Detectar Sistema de Init
-INIT_SYSTEM="Desconocido"
+INIT_SYSTEM="unknown"
 if [[ -d /run/systemd/system ]]; then INIT_SYSTEM="systemd";
 elif [[ -f /sbin/openrc ]]; then INIT_SYSTEM="openrc";
 elif command -v sv &>/dev/null; then INIT_SYSTEM="runit"; fi
@@ -69,8 +67,8 @@ elif command -v sv &>/dev/null; then INIT_SYSTEM="runit"; fi
 DEL_REPO="n"
 IPFS_REPO="${USER_HOME}/.ipfs"
 if [[ -d "$IPFS_REPO" ]]; then
-    echo -e "\n${YELLOW}[!] Se detectó un repositorio en: $IPFS_REPO ($(du -sh "$IPFS_REPO" 2>/dev/null | cut -f1))${NC}"
-    read -p "$(echo -e "${CYAN}[?]${NC} ¿Deseas eliminar el REPOSITORIO y todos tus datos (CIDs/Keys)? [s/N]: ")" DEL_REPO
+    echo -e "\n${YELLOW}[!] Repository detected at: $IPFS_REPO ($(du -sh "$IPFS_REPO" 2>/dev/null | cut -f1))${NC}"
+    read -r -p "$(echo -e "${CYAN}[?]${NC} Delete the REPOSITORY and all your data (CIDs/Keys)? [y/N]: ")" DEL_REPO
 fi
 
 # Pregunta: Servicio
@@ -83,32 +81,32 @@ case "$INIT_SYSTEM" in
 esac
 
 if [ "$HAS_SERVICE" = true ]; then
-    echo -e "${YELLOW}[!] Se detectó un archivo de servicio para IPFS ($INIT_SYSTEM).${NC}"
-    read -p "$(echo -e "${CYAN}[?]${NC} ¿Deseas eliminar el SERVICIO del sistema? [s/N]: ")" DEL_SERVICE
+    echo -e "${YELLOW}[!] IPFS service files detected ($INIT_SYSTEM).${NC}"
+    read -r -p "$(echo -e "${CYAN}[?]${NC} Delete the system SERVICE? [y/N]: ")" DEL_SERVICE
 fi
 
 # =============================================================================
 #  3. RESUMEN Y CONFIRMACIÓN FINAL
 # =============================================================================
-echo -e "\n${BOLD}RESUMEN DE ACCIONES:${NC}"
-echo -e "  - Se detendrá cualquier proceso IPFS en ejecución."
-echo -e "  - Se eliminará el binario: $(command -v ipfs || echo 'No encontrado')"
-[[ "${DEL_REPO,,}" == "s" ]] && echo -e "  - ${RED}BORRADO CRÍTICO:${NC} Se eliminará el repositorio en $IPFS_REPO" || echo "  - El repositorio se mantendrá intacto."
-[[ "${DEL_SERVICE,,}" == "s" ]] && echo -e "  - Se eliminarán los archivos de servicio ($INIT_SYSTEM)." || echo "  - Los archivos de servicio se mantendrán."
+echo -e "\n${BOLD}ACTION SUMMARY:${NC}"
+echo -e "  - Any running IPFS processes will be stopped."
+echo -e "  - The binary will be removed: $(command -v ipfs || echo 'Not found')"
+[[ "${DEL_REPO,,}" == "y" ]] && echo -e "  - ${RED}CRITICAL DELETION:${NC} The repository at $IPFS_REPO will be removed." || echo "  - The repository will be kept intact."
+[[ "${DEL_SERVICE,,}" == "y" ]] && echo -e "  - Service files will be removed ($INIT_SYSTEM)." || echo "  - Service files will be preserved."
 echo ""
 
 if ! confirm_keyword; then
-    warn "Desinstalación abortada. No se realizaron cambios."
+    warn "Uninstallation aborted. No changes were made."
     exit 0
 fi
 
 # =============================================================================
 #  4. EJECUCIÓN (A partir de aquí se aplican cambios)
 # =============================================================================
-banner "Ejecutando Desinstalación"
+banner "Running Uninstallation"
 
 # A. Detener procesos (Automático e Idempotente)
-info "Deteniendo procesos y servicios de IPFS..."
+info "Stopping IPFS processes and services..."
 if [[ "$INIT_SYSTEM" == "systemd" ]]; then
     systemctl stop ipfs 2>/dev/null || true
     systemctl disable ipfs 2>/dev/null || true
@@ -116,23 +114,23 @@ elif [[ "$INIT_SYSTEM" == "openrc" ]]; then
     rc-service ipfs stop 2>/dev/null || true
 fi
 pkill -9 -x ipfs 2>/dev/null || true
-info "Procesos detenidos."
+info "Processes stopped."
 
 # B. Eliminar Servicio (Si se confirmó)
-if [[ "${DEL_SERVICE,,}" == "s" ]]; then
+if [[ "${DEL_SERVICE,,}" == "y" ]]; then
     case "$INIT_SYSTEM" in
         systemd)
             rm -f /etc/systemd/system/ipfs.service
             systemctl daemon-reload
-            removed "Archivo de servicio systemd"
+            removed "Systemd service file"
             ;;
         openrc)
             rm -f /etc/init.d/ipfs
-            removed "Script de inicio OpenRC"
+            removed "OpenRC init script"
             ;;
         runit)
             rm -rf /etc/sv/ipfs /var/service/ipfs
-            removed "Directorio de servicio Runit"
+            removed "Runit service directory"
             ;;
     esac
 fi
@@ -141,27 +139,27 @@ fi
 IPFS_PATH=$(command -v ipfs || echo "/usr/local/bin/ipfs")
 if [[ -f "$IPFS_PATH" ]]; then
     rm -f "$IPFS_PATH"
-    removed "Binario: $IPFS_PATH"
+    removed "Binary: $IPFS_PATH"
 fi
 
 # D. Eliminar Repositorio (Si se confirmó)
-if [[ "${DEL_REPO,,}" == "s" ]]; then
+if [[ "${DEL_REPO,,}" == "y" ]]; then
     if [[ -d "$IPFS_REPO" ]]; then
         rm -rf "$IPFS_REPO"
-        removed "Repositorio de datos: $IPFS_REPO"
+        removed "Data repository: $IPFS_REPO"
     fi
 fi
 
 # =============================================================================
 #  5. VERIFICACIÓN Y CIERRE
 # =============================================================================
-banner "Proceso Finalizado"
+banner "Process Finished"
 
 if ! command -v ipfs &>/dev/null; then
-    info "IPFS (Kubo) ha sido removido exitosamente."
+    info "IPFS (Kubo) has been removed successfully."
 else
-    warn "El binario todavía parece estar presente. Verifica manualmente."
+    warn "The binary still appears to be present. Verify manually."
 fi
 
-info "Log detallado en: $LOG_FILE"
+info "Detailed log: $LOG_FILE"
 echo ""

@@ -1,187 +1,226 @@
 #!/bin/bash
+# Local daemon configuration shares service detection/control with the manager.
+DAEMON_MODULE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+source "$DAEMON_MODULE_DIR/lib/module-ui.sh"
+ui_module_init 'Daemon Setup'
+source "$DAEMON_MODULE_DIR/lib/service-control.sh"
 
-# =============================================================================
-#  IPFS Daemon & Service Configuration Script (User Detection Fix)
-# =============================================================================
-
-set -euo pipefail
-
-# --- Colores ---
-RED='\033[0;31m'
-GREEN='\033[0;32m'
-YELLOW='\033[1;33m'
-CYAN='\033[0;97m'
-NC='\033[0m'
-
-# --- Funciones Visuales ---
-banner() {
-    echo -e "\n${CYAN}╔══════════════════════════════════════════════════════════════╗"
-    printf "║  %-60s║\n" "$1"
-    echo -e "╚══════════════════════════════════════════════════════════════╝${NC}\n"
+banner() { ui_module_section "$1"; }
+info() { ui_module_info "$1"; }
+warn() { ui_module_warn "$1"; }
+confirm() {
+  local answer=''
+  read -r -p "$1 [y/N]: " answer || answer=''
+  [[ "${answer,,}" == y ]]
 }
-info()    { echo -e "${GREEN}[INFO]${NC}  $1"; }
-warn()    { echo -e "${YELLOW}[WARN]${NC}  $1"; }
-confirm() { local _r; read -p "$(echo -e "${YELLOW}[?]${NC} $1 [s/N]: ")" _r; [[ "${_r,,}" == "s" ]]; }
 
-# --- Variables de Contexto (MEJORADO) ---
-# 1. Buscamos IPFS_USER (pasada por main)
-# 2. Si no existe, buscamos SUDO_USER (el usuario que ejecutó el sudo)
-# 3. Como último recurso, el USER actual (probablemente root)
-user_name="${IPFS_USER:-${SUDO_USER:-$USER}}"
-USER_HOME=$(getent passwd "$user_name" | cut -d: -f6)
-IPFS_PATH="${USER_HOME}/.ipfs"
-IPFS_BIN=$(which ipfs || echo "/usr/local/bin/ipfs")
-
-# =============================================================================
-#  1. ANÁLISIS DEL SISTEMA
-# =============================================================================
-banner "Análisis del Sistema"
-
-INIT_SYSTEM="unknown"
-SERVICE_FILE=""
-
-if [[ -d /run/systemd/system ]] || systemctl is-system-running &>/dev/null 2>&1; then
-    INIT_SYSTEM="systemd"
-    SERVICE_FILE="/etc/systemd/system/ipfs.service"
-elif [[ -f /sbin/openrc ]] || command -v rc-service &>/dev/null; then
-    INIT_SYSTEM="openrc"
-    SERVICE_FILE="/etc/init.d/ipfs"
-fi
-
-info "Sistema de Init detectado: ${CYAN}${INIT_SYSTEM}${NC}"
-
-CURRENT_GC="Inactivo"
-STATUS="No instalado"
-ENABLED="No"
-
-if [[ -f "$SERVICE_FILE" ]]; then
-    if grep -q "\-\-enable-gc" "$SERVICE_FILE"; then CURRENT_GC="Activo"; fi
-    
-    if [[ "$INIT_SYSTEM" == "systemd" ]]; then
-        [[ $(systemctl is-active ipfs.service 2>/dev/null) == "active" ]] && STATUS="Corriendo" || STATUS="Detenido"
-        [[ $(systemctl is-enabled ipfs.service 2>/dev/null) == "enabled" ]] && ENABLED="SÍ" || ENABLED="NO"
-    elif [[ "$INIT_SYSTEM" == "openrc" ]]; then
-        rc-service ipfs status &>/dev/null && STATUS="Corriendo" || STATUS="Detenido"
-        rc-update show default | grep -q "ipfs" && ENABLED="SÍ" || ENABLED="NO"
-    fi
-fi
-
-echo -e "  - Servicio:         ${CYAN}$SERVICE_FILE${NC}"
-echo -e "  - Estado actual:    $([[ "$STATUS" == "Corriendo" ]] && echo -e "${GREEN}$STATUS${NC}" || echo -e "${RED}$STATUS${NC}")"
-echo -e "  - Autoarranque:     $([[ "$ENABLED" == "SÍ" ]] && echo -e "${GREEN}$ENABLED${NC}" || echo -e "${RED}$ENABLED${NC}")"
-echo -e "  - Garbage Collector: $([[ "$CURRENT_GC" == "Activo" ]] && echo -e "${GREEN}$CURRENT_GC${NC}" || echo -e "${RED}$CURRENT_GC${NC}")"
-
-if [[ "$STATUS" != "No instalado" ]]; then
-    echo ""
-    if ! confirm "El servicio ya existe. ¿Deseas reconfigurarlo?"; then
-        exit 0
-    fi
-fi
-
-# =============================================================================
-#  2. CONFIGURACIÓN DEL NODO
-# =============================================================================
-banner "Configuración del Nodo"
-
-if confirm "¿Deseas activar el Garbage Collector?"; then
-    GC_FLAG="--enable-gc"
-    GC_STATUS="Activado"
-else
-    GC_FLAG=""
-    GC_STATUS="Desactivado"
-fi
-
-AUTO_START="n"
-if confirm "¿Deseas que IPFS se inicie automáticamente al arrancar?"; then
-    AUTO_START="y"
-fi
-
-# =============================================================================
-#  3. RESUMEN Y CONFIRMACIÓN FINAL
-# =============================================================================
-echo -e "\n  ${CYAN}┌─────────────────────────────────────────────┐"
-printf "  │  %-43s│\n" "RESUMEN DE CONFIGURACIÓN"
-echo "  ├─────────────────────────────────────────────┤"
-printf "  │  %-20s %-22s│\n" "Usuario:" "$user_name"
-printf "  │  %-20s %-22s│\n" "Ruta IPFS:" "$IPFS_PATH"
-printf "  │  %-20s %-22s│\n" "Init System:" "$INIT_SYSTEM"
-printf "  │  %-20s %-22s│\n" "Autoarranque:" "$([[ "$AUTO_START" == "y" ]] && echo "SÍ" || echo "NO")"
-printf "  │  %-20s %-22s│\n" "G. Collector:" "$GC_STATUS"
-echo -e "  └─────────────────────────────────────────────┘${NC}\n"
-
-if ! confirm "¿Aplicar estos cambios en el sistema?"; then
-    warn "Operación cancelada."
-    exit 0
-fi
-
-# =============================================================================
-#  4. APLICACIÓN Y ROLLBACK
-# =============================================================================
-banner "Aplicando cambios"
-
-rollback() {
-    local exit_code=$?
-    if [ $exit_code -ne 0 ]; then
-        warn "¡Algo salió mal! Restaurando estado anterior..."
-        if [[ -f "${SERVICE_FILE}.bak" ]]; then
-            sudo mv "${SERVICE_FILE}.bak" "$SERVICE_FILE"
-        fi
-        [[ "$INIT_SYSTEM" == "systemd" ]] && sudo systemctl daemon-reload && sudo systemctl start ipfs.service || true
-    fi
-    exit $exit_code
+daemon_root() {
+  if (( EUID == 0 )); then "$@"; else sudo "$@"; fi
 }
-trap rollback ERR
 
-if [[ -f "$SERVICE_FILE" ]]; then
-    info "Creando backup..."
-    sudo cp "$SERVICE_FILE" "${SERVICE_FILE}.bak"
-    info "Deteniendo servicio para liberar bloqueos..."
-    sudo systemctl stop ipfs.service || true
-    sleep 2
-fi
+daemon_as_user() {
+  if [[ "$(id -u "$ACTUAL_USER")" == "$EUID" ]]; then
+    env "IPFS_PATH=$IPFS_PATH" "$@"
+  else
+    sudo -n -H -u "$ACTUAL_USER" env "IPFS_PATH=$IPFS_PATH" "$@"
+  fi
+}
 
-# Escribir Configuración
-if [[ "$INIT_SYSTEM" == "systemd" ]]; then
-    cat <<EOF | sudo tee "$SERVICE_FILE" > /dev/null
-[Unit]
-Description=IPFS Kubo Daemon
-After=network.target
-Wants=network-online.target
+daemon_unit_quote() {
+  local value="$1"
+  value="${value//\\/\\\\}"
+  value="${value//\"/\\\"}"
+  value="${value//%/%%}"
+  [[ "${2:-}" != executable ]] || value="${value//\$/\$\$}"
+  printf '"%s"' "$value"
+}
 
-[Service]
-Type=simple
-User=${user_name}
-Group=${user_name}
-Environment=IPFS_PATH=${IPFS_PATH}
-ExecStart=${IPFS_BIN} daemon ${GC_FLAG}
-Restart=on-failure
-RestartSec=5s
-KillSignal=SIGINT
+daemon_write_unit() {
+  printf '[Unit]\nDescription=IPFS Kubo Daemon\nAfter=network.target\nWants=network-online.target\n\n'
+  printf '[Service]\nType=simple\nUser=%s\nGroup=%s\n' \
+    "$(id -u "$ACTUAL_USER")" "$(id -g "$ACTUAL_USER")"
+  printf 'Environment='; daemon_unit_quote "IPFS_PATH=$IPFS_PATH"; printf '\n'
+  printf 'ExecStart='; daemon_unit_quote "$IPFS_BIN" executable
+  printf ' daemon'; [[ "$SERVICE_IPFS_GC" != enabled ]] || printf ' --enable-gc'
+  printf '\nRestart=on-failure\nRestartSec=5s\nKillSignal=SIGINT\n\n[Install]\nWantedBy=multi-user.target\n'
+}
 
-[Install]
-WantedBy=multi-user.target
-EOF
+daemon_restore_unit() {
+  # Do not discard concurrent edits by another administrator.
+  if ! daemon_root cmp -s -- "$DAEMON_WORK/new-unit" "$SERVICE_FILE"; then
+    warn 'The service file changed concurrently; it was not overwritten during recovery.'
+    return 1
+  fi
+  if [[ "$DAEMON_HAD_UNIT" == true ]]; then
+    daemon_root install -m 644 -- "$DAEMON_WORK/old-unit" "$SERVICE_FILE" || return 1
+  else
+    daemon_root rm -f -- "$SERVICE_FILE" || return 1
+  fi
+  daemon_root systemctl --system daemon-reload || return 1
+  case "$DAEMON_OLD_ENABLED" in
+    enabled) service_systemctl enable ipfs || return 1 ;;
+    disabled) service_systemctl disable ipfs || return 1 ;;
+    *) [[ "$DAEMON_HAD_UNIT" == true ]] || service_systemctl disable ipfs || return 1 ;;
+  esac
+  if [[ "$DAEMON_OLD_STATE" == Running ]]; then
+    service_systemctl restart ipfs || return 1
+  fi
+}
 
-    sudo systemctl daemon-reload
-    info "Reiniciando servicio..."
-    sudo systemctl start ipfs.service
-    
-    if [[ "$AUTO_START" == "y" ]]; then
-        sudo systemctl enable ipfs.service
-    else
-        sudo systemctl disable ipfs.service 2>/dev/null || true
+daemon_apply_systemd() {
+  DAEMON_HAD_UNIT=false
+  DAEMON_OLD_STATE=$(service_query_state ipfs)
+  DAEMON_OLD_ENABLED=$(systemctl --system is-enabled ipfs.service 2>/dev/null) || :
+  if [[ -L "$SERVICE_FILE" || ( -e "$SERVICE_FILE" && ! -f "$SERVICE_FILE" ) ]]; then
+    warn 'Refusing to replace a linked or non-regular systemd unit.'
+    return 1
+  fi
+  if [[ -f "$SERVICE_FILE" ]]; then
+    DAEMON_HAD_UNIT=true
+    daemon_root cat -- "$SERVICE_FILE" > "$DAEMON_WORK/old-unit" || return 1
+  fi
+  daemon_write_unit > "$DAEMON_WORK/new-unit" || return 1
+  daemon_root install -m 644 -- "$DAEMON_WORK/new-unit" "$SERVICE_FILE" || return 1
+  local boot_action=disable start_action=start
+  [[ "$AUTO_START" != y ]] || boot_action=enable
+  [[ "$DAEMON_OLD_STATE" != Running ]] || start_action=restart
+  if daemon_root systemctl --system daemon-reload &&
+     service_systemctl "$boot_action" ipfs &&
+     service_control "$start_action" ipfs; then
+    return 0
+  fi
+  warn "${SERVICE_MESSAGE:-Could not apply the systemd configuration.}"
+  daemon_restore_unit || warn 'Recovery was incomplete; inspect the local service configuration.'
+  return 1
+}
+
+daemon_apply_limited() {
+  local state action=start
+  state=$(service_query_state ipfs)
+  case "$state" in
+    Running) action=restart ;;
+    Stopped) ;;
+    *) warn "Cannot configure Kubo safely: $state. No process was stopped or launched."; return 1 ;;
+  esac
+  service_control "$action" ipfs || { warn "$SERVICE_MESSAGE"; return 1; }
+}
+
+# Check only the selected local repository/API, not the connected remote node.
+# A running process alone is not proof that Kubo has finished starting.
+daemon_wait_ready() {
+  local attempt endpoint=''
+  for ((attempt=0; attempt<20; attempt++)); do
+    if [[ "$(service_query_state ipfs)" != Running ]]; then
+      warn 'The daemon is no longer running or its identity cannot be verified.'
+      return 1
     fi
-fi
+    if [[ -r "$IPFS_PATH/api" ]]; then
+      IFS= read -r endpoint < "$IPFS_PATH/api" || :
+      case "$endpoint" in
+        /ip4/0.0.0.0/*) endpoint="/ip4/127.0.0.1/${endpoint#/ip4/0.0.0.0/}" ;;
+        /ip6/::/*) endpoint="/ip6/::1/${endpoint#/ip6/::/}" ;;
+      esac
+      case "$endpoint" in
+        /ip4/127.0.0.1/*|/ip6/::1/*|/unix/*|/dns/localhost/*|/dns4/localhost/*|/dns6/localhost/*)
+          if daemon_as_user timeout 2s "$IPFS_BIN" --api "$endpoint" --timeout=1s \
+               id --format='<id>' > "$DAEMON_WORK/probe" 2>&1 &&
+             [[ -s "$DAEMON_WORK/probe" && "$(service_query_state ipfs)" == Running ]]; then
+            return 0
+          fi ;;
+        *) warn 'Cannot verify readiness: the repository API endpoint is not recognised as local.'; return 1 ;;
+      esac
+    fi
+    sleep 0.5
+  done
+  warn 'The process is running, but local API readiness was not confirmed. It has not been force-stopped.'
+  [[ ! -s "$DAEMON_WORK/probe" ]] || cat -- "$DAEMON_WORK/probe"
+  return 1
+}
 
-# =============================================================================
-#  5. VERIFICACIÓN FINAL
-# =============================================================================
-banner "¡Configuración Exitosa!"
-if systemctl is-active --quiet ipfs.service; then
-    info "El servicio está corriendo correctamente como usuario: ${YELLOW}$user_name${NC}"
-    sudo systemctl status ipfs.service --no-pager | grep -E "Active:|Main PID:"
-else
-    warn "El servicio falló al arrancar. Es posible que el repositorio pertenezca a otro usuario."
-    warn "Intenta corregir permisos con: sudo chown -R $user_name:$user_name $IPFS_PATH"
-    exit 1
-fi
+daemon_failure_details() {
+  if [[ "$SERVICE_MODE" == limited ]]; then
+    if [[ -f "$SERVICE_STATE_DIR/ipfs.log" && ! -L "$SERVICE_STATE_DIR/ipfs.log" ]]; then
+      printf '\nLocal daemon log:\n'
+      cat -- "$SERVICE_STATE_DIR/ipfs.log"
+    fi
+  else
+    systemctl --system status ipfs.service --no-pager || :
+  fi
+}
+
+daemon_main() (
+  local user_home current_state
+  local SERVICE_FILE=/etc/systemd/system/ipfs.service
+  local AUTO_START=n SERVICE_IPFS_GC=disabled SERVICE_MESSAGE=''
+  local IPFS_BIN IPFS_PATH="${IPFS_PATH:-}" DAEMON_WORK
+  local DAEMON_HAD_UNIT DAEMON_OLD_STATE DAEMON_OLD_ENABLED
+  # Never reuse a selected remote endpoint or its authentication.
+  unset API AUTH
+  service_context_init
+  ui_theme_init
+  user_home=$(getent passwd "$ACTUAL_USER" | cut -d: -f6)
+  if [[ -z "$user_home" ]] || ! id -u "$ACTUAL_USER" >/dev/null 2>&1; then
+    warn 'The selected local IPFS user could not be resolved.'; return 1
+  fi
+  IPFS_PATH="${IPFS_PATH:-$user_home/.ipfs}"
+  IPFS_BIN=$(command -v ipfs) || { warn 'Kubo (ipfs) is not installed or is not in PATH.'; return 1; }
+  IPFS_BIN=$(readlink -f -- "$IPFS_BIN") || return 1
+  if [[ "$IPFS_PATH" != /* || "$IPFS_PATH$IPFS_BIN" == *$'\n'* ]]; then
+    warn 'Repository and executable paths must be absolute and contain no newlines.'; return 1
+  fi
+  if ! daemon_as_user test -r "$IPFS_PATH/config"; then
+    warn 'The repository is not initialised or its configuration is unreadable by the selected user.'
+    return 1
+  fi
+  command -v timeout >/dev/null || { warn 'The timeout utility is required to verify local daemon readiness.'; return 1; }
+  service_detect_mode
+  ui_module_header
+  banner 'System Check'
+  info "Service manager: $SERVICE_MODE"
+  current_state=$(service_query_state ipfs)
+  printf '  User: %s\n  Repository: %s\n  Current status: %s\n' "$ACTUAL_USER" "$IPFS_PATH" "$current_state"
+  if [[ "$SERVICE_MODE" == unavailable ]]; then
+    warn 'Systemd is detected but unavailable; no process-control fallback will be attempted.'
+    return 1
+  fi
+  if [[ "$SERVICE_MODE" == limited ]]; then
+    info 'Limited process management: no supported startup-at-boot mechanism.'
+    SERVICE_FILE=''
+    case "$current_state" in
+      Running|Stopped) ;;
+      *) warn 'The process cannot be safely managed. Nothing was changed.'; return 1 ;;
+    esac
+  fi
+  if [[ "$current_state" == Running || ( -n "$SERVICE_FILE" && -e "$SERVICE_FILE" ) ]]; then
+    confirm 'The service already exists. Reconfigure it (interrupts connections)?' || return 0
+  fi
+  banner 'Node Configuration'
+  if confirm 'Enable Garbage Collector?'; then SERVICE_IPFS_GC=enabled; fi
+  if [[ "$SERVICE_MODE" == systemd ]]; then
+    if confirm 'Start IPFS automatically at boot?'; then AUTO_START=y; fi
+  fi
+  printf '\nConfiguration summary\n  User: %s\n  IPFS path: %s\n  Manager: %s\n  Garbage collector: %s\n' \
+    "$ACTUAL_USER" "$IPFS_PATH" "$SERVICE_MODE" "$SERVICE_IPFS_GC"
+  if [[ "$SERVICE_MODE" == systemd ]]; then printf '  Autostart: %s\n' "$AUTO_START"
+  else printf '  Autostart: unavailable (no supported boot manager)\n'; fi
+  confirm 'Apply these changes to the system?' || { info 'Operation cancelled.'; return 0; }
+  umask 077
+  DAEMON_WORK=$(mktemp -d "${TMPDIR:-/tmp}/ipfs-daemon.XXXXXXXX") || return 1
+  trap 'rm -rf -- "$DAEMON_WORK"' EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM HUP
+  banner 'Applying Changes'
+  if [[ "$SERVICE_MODE" == systemd ]]; then
+    if ! daemon_apply_systemd; then daemon_failure_details; return 1; fi
+  else
+    if ! daemon_apply_limited; then daemon_failure_details; return 1; fi
+  fi
+  if ! daemon_wait_ready; then
+    daemon_failure_details
+    return 1
+  fi
+  banner 'Configuration Successful!'
+  info "The local daemon is running and its API is ready as user: $ACTUAL_USER"
+)
+
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then daemon_main; fi

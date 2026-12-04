@@ -1,243 +1,145 @@
 #!/bin/bash
+SERVICE_MODULE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+source "$SERVICE_MODULE_DIR/lib/menu.sh"
+source "$SERVICE_MODULE_DIR/lib/results.sh"
+source "$SERVICE_MODULE_DIR/lib/service-control.sh"
 
-# ──────────────────────────────
-# Configuración inicial
-# ──────────────────────────────
-CYAN="\033[1;36m"
-GREEN="\033[1;32m"
-YELLOW="\033[1;33m"
-RED="\033[1;31m"
-RESET="\033[0m"
+service_context_init
 
-CADDYFILE="/etc/caddy/Caddyfile"
-ACTUAL_USER="${IPFS_USER:-${SUDO_USER:-$USER}}"
-
-# Autodetección del Proxy (Nginx prioritario)
-#if command -v caddy &>/dev/null || [[ -d /etc/caddy ]]; then
-    WEB_SVC="caddy"
-    WEB_NAME="Caddy Web Server"
-#else
-#    WEB_SVC="nginx"
-#    WEB_NAME="Nginx Server"
-#fi
-
-# ──────────────────────────────
-# Capa de Abstracción de Servicios (Agnóstica a init)
-# ──────────────────────────────
-
-# Evita el error "System has not been booted with systemd as init system"
-is_systemd() {
-    if [[ -d /run/systemd/system ]] || pidof systemd &>/dev/null; then
-        return 0
-    fi
-    return 1
+service_confirm() {
+  local answer=''
+  read -r -p "$1 [y/N]: " answer || answer=''
+  ui_is_yes "$answer"
 }
 
-is_installed() {
-    local srv=$1
-    if is_systemd; then
-        systemctl list-unit-files | grep -q "^${srv}.service" 2>/dev/null && return 0
-    fi
-    command -v "$srv" &>/dev/null && return 0
-    return 1
+service_action_result() {
+  local status=0
+  "$@" || status=$?
+  printf '%s\n' "$SERVICE_MESSAGE"
+  return "$status"
 }
 
-is_active() {
-    local srv=$1
-    if is_systemd && systemctl list-unit-files | grep -q "^${srv}.service" 2>/dev/null; then
-        systemctl is-active --quiet "$srv" 2>/dev/null && return 0
-    fi
-    pgrep -x "$srv" > /dev/null && return 0
-    return 1
+service_action_notice() {
+  printf '%s\n' "$1"
+  return 1
 }
 
-exec_start() {
-    local srv=$1
-    if is_systemd && systemctl list-unit-files | grep -q "^${srv}.service" 2>/dev/null; then
-        sudo systemctl start "$srv"
-    else
-        # Fallback sin systemd
-        if [[ "$srv" == "ipfs" ]]; then
-            sudo -u "$ACTUAL_USER" nohup ipfs daemon > /dev/null 2>&1 &
-        elif [[ "$srv" == "caddy" ]]; then
-            nohup caddy run --config "$CADDYFILE" > /dev/null 2>&1 &
-        elif [[ "$srv" == "nginx" ]]; then
-            sudo nginx
-        fi
-    fi
+# Pure selection metadata: confirmation stays in the active menu screen.
+service_menu_confirm_prompt() {
+  local service action
+  case "$1" in
+    1|3) [[ "$SERVICE_IPFS_STATE" == Running ]] || return 0; service=Kubo ;;
+    2|4) [[ "$SERVICE_CADDY_STATE" == Running ]] || return 0; service=Caddy ;;
+    5|6)
+      [[ "$SERVICE_MODE" == systemd ]] || return 0
+      [[ "$1" == 5 ]] && action=Stop || action=Start
+      printf 'Confirm %s of BOTH services and change startup at boot?' "$action"
+      return 0 ;;
+    *) return 0 ;;
+  esac
+  case "$1" in 1|2) action=Stop ;; *) action=Restart ;; esac
+  printf 'Confirm %s %s? Connections will be interrupted.' "$action" "$service"
 }
 
-exec_stop() {
-    local srv=$1
-    if is_systemd && systemctl list-unit-files | grep -q "^${srv}.service" 2>/dev/null; then
-        sudo systemctl stop "$srv"
-    else
-        sudo pkill -x "$srv"
-    fi
+# The shared menu clips plain text before adding color, so ANSI sequences
+# cannot consume the available width or be cut midway on narrow terminals.
+service_context_format() {
+  local text="$1" value color prefix
+  if [[ -n "${NO_COLOR:-}" ]]; then printf ' %s\n' "$text"; return; fi
+  case "$text" in
+    'Kubo: '*)
+      for prefix in Kubo Caddy; do
+        if [[ "$prefix" == Kubo ]]; then value="$SERVICE_IPFS_STATE"
+        else value="$SERVICE_CADDY_STATE"; fi
+        case "$value" in
+          Running) color="$UI_SUCCESS" ;;
+          Stopped|Unmanaged|'Not managed'|'Transition / Unknown') color="$UI_WARNING" ;;
+          'Not installed') color="$UI_MUTED" ;;
+          *) color="$UI_ERROR" ;;
+        esac
+        text="${text//"$prefix: $value"/"$prefix: $color$value$UI_RESET"}"
+      done ;;
+    'Proxy (configured): '*)
+      case "$SERVICE_PROXY" in
+        Disabled) color="$UI_MUTED" ;;
+        Unknown) color="$UI_WARNING" ;;
+        *) color="$UI_ACCENT" ;;
+      esac
+      text="${text/#'Proxy (configured): '/'Proxy (configured): '"$color"}" ;;
+    *) text="$UI_ACCENT$text" ;;
+  esac
+  printf ' %s%s%s\n' "$UI_RESET" "$text" "$UI_RESET"
 }
 
-exec_enable() {
-    local srv=$1
-    if is_systemd && systemctl list-unit-files | grep -q "^${srv}.service" 2>/dev/null; then
-        sudo systemctl enable "$srv" > /dev/null 2>&1
-    fi
+service_action_failure() {
+  cat -- "$1"
+  return "$2"
 }
 
-exec_disable() {
-    local srv=$1
-    if is_systemd && systemctl list-unit-files | grep -q "^${srv}.service" 2>/dev/null; then
-        sudo systemctl disable "$srv" > /dev/null 2>&1
-    fi
-}
+# Execute once; successful output is deliberately silent. Failed output is
+# captured intact for the existing scrollable viewer with its original status.
+service_run_quietly() (
+  local output status
+  umask 077
+  output=$(mktemp "${TMPDIR:-/tmp}/ipfs-service-action.XXXXXXXX") || return 1
+  trap 'rm -f -- "$output"' EXIT
+  if "$@" > "$output" 2>&1; then return 0; else status=$?; fi
+  ui_show_result 'Local Service Action' service_action_failure "$output" "$status" || :
+  return "$status"
+)
 
-# ──────────────────────────────
-# Funciones de UI e Inspección
-# ──────────────────────────────
-
-get_status() {
-    local srv=$1
-    if ! is_installed "$srv"; then
-        echo -e "${YELLOW}⚪ No instalado${RESET}"
-        return 1
-    fi
-
-    if is_active "$srv"; then
-        echo -e "${GREEN}🟢 Activo${RESET}"
-        return 0
-    else
-        echo -e "${RED}🔴 Inactivo${RESET}"
-        return 2
-    fi
-}
-
-detect_proxy_mode() {
-    local has_gw=false
-    local has_rpc=false
-    local has_default=false
-
-    # Detección Caddyfile
-    if [[ -f "$CADDYFILE" ]]; then
-        if grep -q "reverse_proxy localhost:8080" "$CADDYFILE"; then has_gw=true; fi
-        if grep -q "reverse_proxy localhost:5001" "$CADDYFILE"; then has_rpc=true; fi
-        if grep -q "https://caddyserver.com/docs/caddyfile" "$CADDYFILE"; then has_default=true; fi
-    fi
-
-    # Detección Nginx (Soporte cruzado)
-    #if [[ "$WEB_SVC" == "nginx" ]]; then
-    #    if grep -qr "http://localhost:8080" /etc/nginx/ 2>/dev/null; then has_gw=true; fi
-    #    if grep -qr "http://localhost:5001" /etc/nginx/ 2>/dev/null; then has_rpc=true; fi
-    #fi
-
-    if $has_default; then
-        echo -e "${CYAN}Ninguna${RESET}"  
-    else    
-            if $has_gw && $has_rpc; then
-                echo -e "${CYAN}Gateway + RPC${RESET}"
-            elif $has_gw; then
-                echo -e "${CYAN}Solo Gateway${RESET}"
-            elif $has_rpc; then
-                echo -e "${CYAN}Solo RPC${RESET}"
-            else
-                echo -e "${YELLOW}No identificada / Personalizada${RESET}"
-            fi
-    fi  
-
-
-}
-
-toggle_service() {
-    local service=$1
-    local pretty_name=$2
-
-    if ! is_installed "$service"; then
-        echo -e "\n${RED}[!] El servicio $service no está instalado en el sistema.${RESET}"
-        sleep 2
-        return
-    fi
-
-    if is_active "$service"; then
-        echo -e "\n${YELLOW}[*] Deteniendo $pretty_name...${RESET}"
-        exec_stop "$service"
-        sleep 1
-        if ! is_active "$service"; then
-            echo -e "${GREEN}[OK] $pretty_name detenido correctamente.${RESET}"
-        else
-            echo -e "${RED}[ERROR] No se pudo detener $pretty_name.${RESET}"
-        fi
-    else
-        echo -e "\n${CYAN}[*] Iniciando $pretty_name...${RESET}"
-        exec_start "$service"
-        sleep 1
-        if is_active "$service"; then
-            echo -e "${GREEN}[OK] $pretty_name iniciado correctamente.${RESET}"
-        else
-            echo -e "${RED}[ERROR] Falló el inicio de $pretty_name.${RESET}"
-            exec_stop "$service" # Rollback
-        fi
-    fi
-    sleep 1.5
-}
-
-# ──────────────────────────────
-# Bucle Principal del Gestor
-# ──────────────────────────────
-while true; do
-    clear
-    echo -e "${CYAN}╔══════════════════════════════════════════════╗"
-    echo -e "║        🚥 Gestor de Servicios y Estado       ║"
-    echo -e "╚══════════════════════════════════════════════╝${RESET}"
-    echo ""
-    
-    echo -e "  📌 ${YELLOW}Estado actual de los servicios:${RESET}"
-    printf "     %-25s %s\n" "IPFS (Kubo):" "$(get_status ipfs)"
-    printf "     %-25s %s\n" "$WEB_NAME:" "$(get_status $WEB_SVC)"
-    echo ""
-    
-    if is_installed "$WEB_SVC"; then
-        echo -e "  ⚙️  ${YELLOW}Configuración Proxy activa:${RESET} $(detect_proxy_mode)"
-        echo ""
-    fi
-
-    echo -e "  ──────────────────────────────────────────────"
-    
-    txt_ipfs="(Iniciar)"
-    is_active ipfs && txt_ipfs="(Detener)"
-    
-    txt_web="(Iniciar)"
-    is_active "$WEB_SVC" && txt_web="(Detener)"
-
-    echo -e "  1) Alternar IPFS   $txt_ipfs"
-    echo -e "  2) Alternar Caddy  $txt_web"
-    echo -e "  3) Detener y Deshabilitar AMBOS (Apagado total)"
-    echo -e "  4) Iniciar y Habilitar AMBOS (Encendido automático)"
-    echo ""
-    echo -e "  0) Volver al Menú Principal"
-    echo ""
-
-    read -p "  Selecciona una opción: " opt
-
-    case $opt in
-        1) toggle_service "ipfs" "Kubo (IPFS)" ;;
-        2) toggle_service "$WEB_SVC" "$WEB_NAME" ;;
-        3)
-            echo -e "\n${RED}[!] Apagando toda la infraestructura...${RESET}"
-            exec_stop ipfs
-            exec_stop "$WEB_SVC"
-            exec_disable ipfs
-            exec_disable "$WEB_SVC"
-            echo -e "${GREEN}[OK] Servicios detenidos y deshabilitados del arranque.${RESET}"
-            sleep 2
-            ;;
-        4)
-            echo -e "\n${CYAN}[*] Levantando infraestructura...${RESET}"
-            exec_enable ipfs
-            exec_enable "$WEB_SVC"
-            exec_start ipfs
-            exec_start "$WEB_SVC"
-            echo -e "${GREEN}[OK] Servicios iniciados y habilitados en el arranque.${RESET}"
-            sleep 2
-            ;;
-        0) break ;;
-        *) echo -e "\n${RED}[!] Opción inválida${RESET}"; sleep 1 ;;
+service_menu() {
+  local UI_MENU_CONTEXT_FORMATTER=service_context_format
+  local UI_MENU_CONFIRM_PROMPT=service_menu_confirm_prompt
+  local context mode_label choice service action state both_suffix=''
+  local -a options=()
+  local -a result_command=()
+  service_refresh
+  while true; do
+    case "$SERVICE_MODE" in
+      systemd) mode_label=systemd; both_suffix='' ;;
+      limited) mode_label='Limited (no systemd)'; both_suffix=' [unavailable: requires systemd]' ;;
+      *) mode_label='systemd unavailable'; both_suffix=' [unavailable]' ;;
     esac
-done
+    context="This local machine | Manager: $mode_label"
+    context+=$'\n'"Kubo: $SERVICE_IPFS_STATE | Caddy: $SERVICE_CADDY_STATE"
+    context+=$'\n'"Proxy (configured): $SERVICE_PROXY"
+    options=()
+    if [[ "$SERVICE_IPFS_STATE" == Running ]]; then options+=('!1' 'Stop Kubo')
+    else options+=(1 'Start Kubo'); fi
+    if [[ "$SERVICE_CADDY_STATE" == Running ]]; then options+=('!2' 'Stop Caddy')
+    else options+=(2 'Start Caddy'); fi
+    options+=('!3' 'Restart Kubo' '!4' 'Restart Caddy'
+      '!5' "Stop both and disable startup at boot$both_suffix"
+      '!6' "Start both and enable startup at boot$both_suffix"
+      r 'Refresh status and proxy (R)' 0 'Back to Node and Network')
+    ui_menu_select 'Local Services and Status' 0 "$context" "${options[@]}" || return 0
+    choice="$MENU_SELECTED"
+    case "$choice" in
+      0) return 0 ;;
+      r) service_refresh; continue ;;
+      1|2|3|4)
+        case "$choice" in 1|3) service=ipfs; state="$SERVICE_IPFS_STATE" ;;
+          *) service=caddy; state="$SERVICE_CADDY_STATE" ;; esac
+        case "$choice" in 3|4) action=restart ;;
+          *) [[ "$state" == Running ]] && action=stop || action=start ;; esac
+        # Do not turn Restart into Start when the service is stopped.
+        if [[ "$action" == restart && "$state" != Running ]]; then
+          result_command=(service_action_notice "$service is not running or safely managed. Use Start if it is stopped.")
+        else
+          result_command=(service_action_result service_control "$action" "$service")
+        fi ;;
+      5|6)
+        if [[ "$SERVICE_MODE" != systemd ]]; then
+          result_command=(service_action_notice 'These combined actions require systemd startup management. Nothing was changed.')
+        else
+          [[ "$choice" == 5 ]] && action=stop || action=start
+          result_command=(service_action_result service_control_both "$action")
+        fi ;;
+    esac
+    service_run_quietly "${result_command[@]}" || :
+    service_refresh
+  done
+}
+
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then service_menu; fi

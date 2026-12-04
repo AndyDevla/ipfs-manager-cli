@@ -5,23 +5,25 @@
 # =============================================================================
 
 set -euo pipefail
+umask 077
+LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../lib" && pwd)"
+source "$LIB_DIR/caddy-guard.sh"
+source "$LIB_DIR/confirm.sh"
 
 # --- Colores ---
-RED='\033[0;31m'
-GREEN='\033[0;32m'
-YELLOW='\033[1;33m'
-CYAN='\033[0;97m'
-NC='\033[0m'
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")/../lib" && pwd)/module-ui.sh"
+ui_module_init 'Secure RPC and WebUI Setup'
 
-# --- Funciones Visuales ---
-banner() {
-    echo -e "\n${CYAN}╔══════════════════════════════════════════════════════════════╗"
-    printf "║  %-60s║\n" "$1"
-    echo -e "╚══════════════════════════════════════════════════════════════╝${NC}\n"
-}
-info()    { echo -e "${GREEN}[INFO]${NC}  $1"; }
-warn()    { echo -e "${YELLOW}[WARN]${NC}  $1"; }
-confirm() { local _r; read -p "$(echo -e "${YELLOW}[?]${NC} $1 [s/N]: ")" _r; [[ "${_r,,}" == "s" ]]; }
+RED="$UI_MODULE_ERROR"
+GREEN="$UI_MODULE_OK"
+YELLOW="$UI_MODULE_WARN"
+CYAN="$UI_MODULE_INFO"
+NC="$UI_MODULE_RESET"
+
+banner() { ui_module_section "$1"; }
+info() { ui_module_info "$1"; }
+warn() { ui_module_warn "$1"; }
+confirm() { ui_confirm_inline "$1"; }
 
 # --- Detección de Sistema de Inicio ---
 if [[ -d /run/systemd/system ]]; then
@@ -44,22 +46,22 @@ rollback() {
     local exit_code=$?
     if [ $exit_code -ne 0 ]; then
         echo -e "\n${RED}──────────────────────────────────────────────────────────────"
-        warn "¡ERROR DETECTADO! Iniciando rollback automático de emergencia..."
+        warn "ERROR DETECTED! Starting automatic emergency rollback..."
         
         # 1. Restaurar Archivos
         if [ -f "${CONFIG_PATH}.bak" ]; then
             sudo cp "${CONFIG_PATH}.bak" "$CONFIG_PATH"
             sudo chown "$user_name:$user_name" "$CONFIG_PATH"
-            info "Configuración de IPFS restaurada desde el backup."
+            info "IPFS configuration restored from backup."
         fi
         
         if [ -f "/etc/caddy/Caddyfile.bak" ]; then
             sudo cp "/etc/caddy/Caddyfile.bak" "/etc/caddy/Caddyfile"
-            info "Caddyfile restaurado desde el backup."
+            info "Caddyfile restored from backup."
         fi
         
         # 2. Intentar levantar servicios para evitar downtime
-        info "Intentando reanudar servicios con la configuración previa..."
+        info "Attempting to resume services with their previous configuration..."
         if [[ "$INIT_SYSTEM" == "systemd" ]]; then
             sudo systemctl start ipfs || true
             sudo systemctl restart caddy || true
@@ -69,7 +71,7 @@ rollback() {
             disown
         fi
         
-        warn "Rollback finalizado. El sistema debería estar en su estado anterior."
+        warn "Rollback finished. The system should be back in its previous state."
         echo -e "${RED}──────────────────────────────────────────────────────────────${NC}\n"
     fi
     exit $exit_code
@@ -81,17 +83,18 @@ trap rollback ERR SIGINT SIGTERM
 # =============================================================================
 #  2. ANÁLISIS DE REQUISITOS
 # =============================================================================
-banner "Análisis de Requisitos: RPC Seguro"
+ui_module_header
+banner "Requirements Check: Secure RPC"
 
-info "Sistema de inicio detectado: ${CYAN}$INIT_SYSTEM${NC}"
+info "Detected init system: ${CYAN}$INIT_SYSTEM${NC}"
 
 if ! command -v caddy &>/dev/null; then
-    warn "Caddy no detectado. Instálalo con la Subopción 1."
+    warn "Caddy was not found. Install it using sub-option 1."
     exit 1
 fi
 
 if ! command -v jq &>/dev/null; then
-    info "Instalando jq para procesamiento JSON..."
+    info "Installing jq for JSON processing..."
     sudo apt update && sudo apt install -y jq
 fi
 
@@ -99,19 +102,19 @@ fi
 #  3. RECOLECCIÓN DE CREDENCIALES
 # =============================================================================
 ask_credentials() {
-    read -p "  🌐 Dominio para RPC (ej: rpc.tudominio.com): " DOMAIN
-    read -p "  👤 Usuario para Autenticación: " RPC_USER
+    read -r -p "  🌐 RPC domain (e.g. rpc.example.com): " DOMAIN
+    read -r -p "  👤 Authentication username: " RPC_USER
     
     while true; do
-        read -s -p "  🔒 Contraseña para Autenticación: " RPC_PASS
+        read -r -s -p "  🔒 Authentication password: " RPC_PASS
         echo
-        read -s -p "  🔒 Confirma la Contraseña: " RPC_PASS_CONFIRM
+        read -r -s -p "  🔒 Confirm password: " RPC_PASS_CONFIRM
         echo
         
         if [[ "$RPC_PASS" == "$RPC_PASS_CONFIRM" ]]; then
             break
         else
-            warn "Las contraseñas no coinciden. Inténtalo de nuevo."
+            warn "Passwords do not match. Try again."
         fi
     done
 }
@@ -119,36 +122,40 @@ ask_credentials() {
 ask_credentials
 
 if [[ -z "$DOMAIN" || -z "$RPC_USER" || -z "$RPC_PASS" ]]; then
-    warn "Todos los campos son obligatorios."
+    warn "All fields are required."
     exit 1
 fi
 
 # --- RESUMEN ANTES DE APLICAR ---
 echo -e "\n  ${YELLOW}┌─────────────────────────────────────────────┐"
-printf "  │  %-43s│\n" "RESUMEN DE CONFIGURACIÓN RPC"
+printf "  │  %-43s│\n" "RPC CONFIGURATION SUMMARY"
 echo "  ├─────────────────────────────────────────────┤"
-printf "  │  %-20s %-22s│\n" "Dominio:" "$DOMAIN"
-printf "  │  %-20s %-22s│\n" "Usuario RPC:" "$RPC_USER"
-printf "  │  %-20s %-22s│\n" "Sistema Init:" "$INIT_SYSTEM"
-printf "  │  %-20s %-22s│\n" "Acceso WebUI:" "Habilitado (CORS)"
+printf "  │  %-20s %-22s│\n" "Domain:" "$DOMAIN"
+printf "  │  %-20s %-22s│\n" "RPC username:" "$RPC_USER"
+printf "  │  %-20s %-22s│\n" "Init system:" "$INIT_SYSTEM"
+printf "  │  %-20s %-22s│\n" "WebUI access:" "Enabled (CORS)"
 echo -e "  └─────────────────────────────────────────────┘${NC}\n"
 
-if ! confirm "¿Deseas aplicar esta configuración de seguridad ahora?"; then
-    info "Operación cancelada por el usuario."
+if ! confirm "Apply this security configuration now?"; then
+    info "Operation cancelled by the user."
     exit 0
 fi
 
 # =============================================================================
 #  4. EJECUCIÓN
 # =============================================================================
-banner "Aplicando Configuración"
+banner "Applying Configuration"
 
 # --- Backups Reales ---
-info "Creando backups de seguridad..."
+if ! check_caddy_replacement; then
+    info "Operation cancelled; configuration was not modified."
+    exit 0
+fi
+info "Creating backups..."
 sudo cp "$CONFIG_PATH" "${CONFIG_PATH}.bak"
 [[ -f /etc/caddy/Caddyfile ]] && sudo cp /etc/caddy/Caddyfile "/etc/caddy/Caddyfile.bak"
 
-info "Deteniendo servicios para configuración segura..."
+info "Stopping services for safe configuration..."
 if [[ "$INIT_SYSTEM" == "systemd" ]]; then
     sudo systemctl stop ipfs || true
     sudo systemctl stop caddy || true
@@ -159,34 +166,23 @@ fi
 sleep 1
 
 # --- Inyección con JQ ---
-info "Configurando AuthSecret y CORS en IPFS..."
+info "Configuring AuthSecret and CORS in IPFS..."
 FULL_DOMAIN="https://$DOMAIN"
 
 sudo jq \
   --arg domain "$FULL_DOMAIN" \
   --arg user "$RPC_USER" \
   --arg pass "$RPC_PASS" \
-  '
-  .API.HTTPHeaders = {
-    "Access-Control-Allow-Origin": [$domain, "https://webui.ipfs.io"],
-    "Access-Control-Allow-Credentials": ["true"]
-  }
-  | .API.Authorizations = {
-      "api": {
-        "AuthSecret": ("basic:" + $user + ":" + $pass),
-        "AllowedPaths": ["/api/v0"]
-      }
-    }
-  | .Addresses.Gateway = "/ip4/127.0.0.1/tcp/8080"  
-  | .Addresses.Swarm = ["/ip4/0.0.0.0/tcp/4001", "/ip4/0.0.0.0/tcp/8081/ws", "/ip6/::/tcp/4001"]
-  ' "$CONFIG_PATH" > "${CONFIG_PATH}.tmp"
+  --arg mode rpc -f "$LIB_DIR/gateway-config.jq" \
+  "$CONFIG_PATH" > "${CONFIG_PATH}.tmp"
 
 sudo mv "${CONFIG_PATH}.tmp" "$CONFIG_PATH"
 sudo chown "$user_name:$user_name" "$CONFIG_PATH"
 
 # --- Caddyfile ---
-info "Actualizando Caddyfile..."
+info "Updating Caddyfile..."
 CADDY_CONTENT=$(cat <<EOF
+# Managed by IPFS Manager CLI
 $DOMAIN {
   @options {
     method OPTIONS
@@ -214,21 +210,23 @@ $DOMAIN {
 EOF
 )
 echo "$CADDY_CONTENT" | sudo tee /etc/caddy/Caddyfile > /dev/null
+sudo chmod 644 /etc/caddy/Caddyfile
+sudo caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
 
 # =============================================================================
 #  5. REINICIO MULTI-SISTEMA
 # =============================================================================
-banner "Reiniciando Servicios"
+banner "Restarting Services"
 
 if [[ "$INIT_SYSTEM" == "systemd" ]]; then
-    info "Reiniciando vía systemctl..."
+    info "Restarting via systemctl..."
     sudo systemctl daemon-reload
     sudo systemctl start ipfs
     sudo systemctl restart caddy
 else
-    info "Iniciando IPFS de forma manual..."
+    info "Starting IPFS manually..."
     sudo -u "$user_name" nohup ipfs daemon > "$IPFS_PATH/ipfs.log" 2>&1 &
-    info "Iniciando Caddy de forma manual..."
+    info "Starting Caddy manually..."
     sudo nohup caddy run --config /etc/caddy/Caddyfile --adapter caddyfile > /var/log/caddy_manual.log 2>&1 &
     disown
 fi
@@ -238,13 +236,13 @@ fi
 # =============================================================================
 sleep 3
 if pgrep -x "ipfs" > /dev/null && pgrep -x "caddy" > /dev/null; then
-    banner "¡RPC Configurado Exitosamente!"
-    info "Credenciales: ${CYAN}https://$RPC_USER:password@$DOMAIN${NC}"
-    info "Pega las credenciles en https://webui.ipfs.io y accede a tu nodo."
+    banner "RPC Configured Successfully!"
+    info "Credentials: ${CYAN}https://$RPC_USER:password@$DOMAIN${NC}"
+    info "Use your credentials at https://webui.ipfs.io to access your node."
     echo ""
-    info "Nota: Los backups (.bak) se mantendrán para referencia manual."
+    info "Note: backups (.bak) are retained for manual reference."
 else
     # Si llegamos aquí y no hay procesos, forzamos el error para disparar el rollback
-    warn "Los servicios no arrancaron tras la configuración. Activando rollback..."
+    warn "Services did not start after configuration. Activating rollback..."
     false 
 fi

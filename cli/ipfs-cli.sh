@@ -27,455 +27,224 @@
 # 3. Definir el comando IPFS principal
 # Si existe IPFS_CMD (definido en main.sh con sudo y flags), lo usamos.
 # Si no, construimos el comando manualmente para uso independiente.
-if [ -n "$IPFS_CMD" ]; then
-    IPFS="$IPFS_CMD"
-else
-    # Lógica para ejecución independiente del script
-    if [ -n "$AUTH" ]; then
-        IPFS="ipfs --api $API --api-auth $AUTH"
-    else
-        IPFS="ipfs --api $API"
-    fi
-fi
+# main.sh exporta IPFS_USER, API y AUTH por separado. IPFS_CMD no se
+# interpreta como código ni se divide en palabras (las claves pueden tener espacios).
+CLI_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$CLI_DIR/../lib/client.sh"
+source "$CLI_DIR/../lib/files.sh"
+source "$CLI_DIR/../lib/mfs-ui.sh"
+source "$CLI_DIR/../lib/dual-pane-ui.sh"
+source "$CLI_DIR/../lib/menu.sh"
+source "$CLI_DIR/../lib/results.sh"
+source "$CLI_DIR/../lib/forms.sh"
+source "$CLI_DIR/../lib/confirm.sh"
+source "$CLI_DIR/../lib/system-info.sh"
+IPFS=ipfs_run
 
 # ──────────────────────────────
 #  Colores
 # ──────────────────────────────
-CYAN="\033[1;36m"
-GREEN="\033[1;32m"
-YELLOW="\033[1;33m"
-RED="\033[1;31m"
-RESET="\033[0m"
+CYAN="$UI_ACCENT"
+GREEN="$UI_SUCCESS"
+YELLOW="$UI_WARNING"
+RED="$UI_ERROR"
+RESET="$UI_RESET"
 
 # ──────────────────────────────
 #  Utilidades
 # ──────────────────────────────
-pause() { echo; read -p "Presiona Enter para continuar..."; }
+pause() { :; }
 
-ask() { read -p "$1" "$2"; }
-
-header() {
-  clear
-  echo -e "${CYAN}"
-  echo "╔══════════════════════════════════════════════╗"
-  echo "║           🪐  IPFS Node Manager              ║"
-  echo "╚══════════════════════════════════════════════╝"
-  echo -e "${RESET}"
-}
-
-# ──────────────────────────────
-#  Árbol MFS recursivo
-# ──────────────────────────────
-#  Navegador MFS para seleccionar origen existente
-#  Devuelve path en $MFS_ORIGEN
-# ──────────────────────────────
-seleccionar_mfs_origen() {
-  local dir="/"
-  MFS_ORIGEN=""
-
-  while true; do
-    clear
-    echo -e "${CYAN}╔══════════════════════════════════════════════╗"
-    echo -e "║         🗂️  Seleccionar origen en MFS        ║"
-    echo -e "╚══════════════════════════════════════════════╝${RESET}"
-    echo -e "${YELLOW}  Ubicación MFS: ${GREEN}$dir${RESET}"
-    echo
-
-    local items=()
-    items+=("..")
-    local entries
-    entries=$($IPFS files ls "$dir" 2>/dev/null)
-    while IFS= read -r entry; do
-      [ -z "$entry" ] && continue
-      local full="${dir%/}/$entry"
-      full="${full//\/\//\/}"
-      local tipo
-      tipo=$($IPFS files stat --format="<type>" "$full" 2>/dev/null)
-      if [ "$tipo" = "directory" ]; then
-        items+=("📁 $entry/")
-      else
-        items+=("📄 $entry")
-      fi
-    done <<< "$entries"
-
-    for i in "${!items[@]}"; do
-      printf "  %3d) %s\n" "$((i+1))" "${items[$i]}"
-    done
-
-    echo
-    echo -e "  ${GREEN}S) Seleccionar este directorio: $dir${RESET}"
-    echo "  0) Cancelar"
-    echo
-    ask "Opción: " sel
-
-    if [[ "$sel" == "0" ]]; then
-      MFS_ORIGEN=""
-      return 1
-    fi
-
-    if [[ "$sel" == "s" || "$sel" == "S" ]]; then
-      MFS_ORIGEN="$dir"
-      return 0
-    fi
-
-    if ! [[ "$sel" =~ ^[0-9]+$ ]] || (( sel < 1 || sel > ${#items[@]} )); then
-      echo -e "${RED}Opción inválida${RESET}"; sleep 1; continue
-    fi
-
-    local elegido="${items[$((sel-1))]}"
-
-    if [[ "$elegido" == ".." ]]; then
-      [ "$dir" != "/" ] && dir="$(dirname "${dir%/}")"
-      [ -z "$dir" ] && dir="/"
-      continue
-    fi
-
-    if [[ "$elegido" == 📁* ]]; then
-      local nombre
-      nombre=$(echo "$elegido" | sed 's/^📁 //' | sed 's|/$||')
-      dir="${dir%/}/$nombre"
-      dir="${dir//\/\//\/}"
-      continue
-    fi
-
-    # Es archivo — seleccionar directamente
-    if [[ "$elegido" == 📄* ]]; then
-      local nombre
-      nombre=$(echo "$elegido" | sed 's/^📄 //')
-      MFS_ORIGEN="${dir%/}/$nombre"
-      MFS_ORIGEN="${MFS_ORIGEN//\/\//\/}"
-      return 0
-    fi
-  done
-}
-
-
-# ──────────────────────────────
-seleccionar_mfs() {
-  local nombre_default="${1:-}"
-  local dir="/"
-  MFS_SELECCIONADO=""
-
-  while true; do
-    clear
-    echo -e "${CYAN}╔══════════════════════════════════════════════╗"
-    echo -e "║         🗂️  Destino en MFS                   ║"
-    echo -e "╚══════════════════════════════════════════════╝${RESET}"
-    echo -e "${YELLOW}  Ubicación MFS: ${GREEN}$dir${RESET}"
-    echo
-
-    local items=()
-    items+=("..")
-    local entries
-    entries=$($IPFS files ls "$dir" 2>/dev/null)
-    while IFS= read -r entry; do
-      [ -z "$entry" ] && continue
-      local full="$dir/$entry"
-      full="${full//\/\//\/}"
-      local tipo
-      tipo=$($IPFS files stat --format="<type>" "$full" 2>/dev/null)
-      if [ "$tipo" = "directory" ]; then
-        items+=("📁 $entry/")
-      else
-        items+=("📄 $entry")
-      fi
-    done <<< "$entries"
-
-    for i in "${!items[@]}"; do
-      printf "  %3d) %s\n" "$((i+1))" "${items[$i]}"
-    done
-
-    echo
-    echo -e "  ${GREEN}S) Guardar aquí → ${dir%/}/$nombre_default${RESET}"
-    echo -e "  ${YELLOW}M) Escribir ruta manualmente${RESET}"
-    echo "  0) Cancelar"
-    echo
-    ask "Opción: " sel
-
-    if [[ "$sel" == "0" ]]; then
-      MFS_SELECCIONADO=""
-      return 1
-    fi
-
-    if [[ "$sel" == "s" || "$sel" == "S" ]]; then
-      local base="$dir"
-      [[ "$base" != /* ]] && base="/$base"
-      if [ "$base" = "/" ]; then
-        MFS_SELECCIONADO="/$nombre_default"
-      else
-        MFS_SELECCIONADO="${base%/}/$nombre_default"
-      fi
-      MFS_SELECCIONADO="${MFS_SELECCIONADO//\/\//\/}"
-      return 0
-    fi
-
-    if [[ "$sel" == "m" || "$sel" == "M" ]]; then
-      ask "Ruta MFS completa: " ruta_manual
-      MFS_SELECCIONADO="$ruta_manual"
-      return 0
-    fi
-
-    if ! [[ "$sel" =~ ^[0-9]+$ ]] || (( sel < 1 || sel > ${#items[@]} )); then
-      echo -e "${RED}Opción inválida${RESET}"; sleep 1; continue
-    fi
-
-    local elegido="${items[$((sel-1))]}"
-
-    if [[ "$elegido" == ".." ]]; then
-      [ "$dir" != "/" ] && dir="$(dirname "${dir%/}")"
-      [ -z "$dir" ] && dir="/"
-      continue
-    fi
-
-    if [[ "$elegido" == 📁* ]]; then
-      local nombre
-      nombre=$(echo "$elegido" | sed 's/^📁 //' | sed 's|/$||')
-      dir="${dir%/}/$nombre"
-      dir="${dir//\/\//\/}"
-      continue
-    fi
-  done
-}
-
+ask() { read -r -p "$1" "$2"; }
 
 menu_nodo() {
+  local opt
   while true; do
-    header
-    echo -e "${YELLOW}[ INFO DEL NODO ]${RESET}"
-    echo "  1) Identidad del nodo (id)"
-    echo "  2) Versión de IPFS"
-    echo "  3) Estadísticas del repositorio"
-    echo "  4) Ancho de banda (stats bw)"
-    echo "  5) Estadísticas de Bitswap"
-    echo "  6) Info del sistema (diag sys)"
-    echo "  7) Comandos activos (diag cmds)"
-    echo "  0) Volver"
-    echo
-    ask "Opción: " opt
+    if ! ui_menu_select 'Node Information' 1 "Connected node: ${API:-direct local}" \
+      1 'Node identity (id)' 2 'IPFS version' 3 'Bitswap statistics' \
+      4 'Connected node system information' 5 'Active node commands' \
+      6 'Monitor bandwidth (Ctrl+C to stop)' 0 'Back'; then return; fi
+    opt="$MENU_SELECTED"
     case $opt in
-      1) $IPFS id; pause ;;
-      2) $IPFS version; pause ;;
-      3) $IPFS repo stat -H; pause ;;
-      4) echo -e "${YELLOW}Mostrando ancho de banda cada 1s — Ctrl+C para detener${RESET}"; $IPFS stats bw --poll -i 1s; pause ;;
-      5) $IPFS stats bitswap -v --human; pause ;;
-      6) $IPFS diag sys; pause ;;
-      7) $IPFS diag cmds; pause ;;
+      1) ui_show_result 'Node Identity' ipfs_run id ;;
+      2) ui_show_result 'IPFS Version' ipfs_run version ;;
+      3) ui_show_result 'Bitswap Statistics' ipfs_run stats bitswap -v --human ;;
+      4) ui_show_system_information ;;
+      5) ui_show_result 'Active Commands' ipfs_run diag cmds ;;
+      6)
+        ui_form_header 'Bandwidth Monitor' 'Connected node | Ctrl+C to stop'
+        "$IPFS" stats bw --poll -i 1s
+        pause ;;
       0) break ;;
-      *) echo -e "${RED}Opción inválida${RESET}"; sleep 1 ;;
     esac
-  done
-}
-
-# ──────────────────────────────
-#  Selector interactivo de archivos/directorios
-#  Uso: seleccionar_ruta [archivo|directorio]
-#  Devuelve la ruta en $RUTA_SELECCIONADA
-# ──────────────────────────────
-seleccionar_ruta() {
-  local modo="${1:-archivo}"  # "archivo" o "directorio"
-  local dir="/home"
-  RUTA_SELECCIONADA=""
-
-  while true; do
-    clear
-    echo -e "${CYAN}╔══════════════════════════════════════════════╗"
-    echo -e "║         📂  Selector de $modo               ║"
-    echo -e "╚══════════════════════════════════════════════╝${RESET}"
-    echo -e "${YELLOW}  Ubicación: ${GREEN}$dir${RESET}"
-    echo
-
-    # Construir lista: .. primero, luego directorios, luego archivos
-    local items=()
-    items+=("..")
-    while IFS= read -r d; do
-      items+=("📁 $(basename "$d")/")
-    done < <(find "$dir" -maxdepth 1 -mindepth 1 -type d | sort)
-    if [[ "$modo" == "archivo" ]]; then
-      while IFS= read -r f; do
-        items+=("📄 $(basename "$f")")
-      done < <(find "$dir" -maxdepth 1 -mindepth 1 -type f | sort)
-    fi
-
-    # Mostrar numerado
-    for i in "${!items[@]}"; do
-      printf "  %3d) %s\n" "$((i+1))" "${items[$i]}"
-    done
-
-    echo
-    if [[ "$modo" == "directorio" ]]; then
-      echo -e "  ${GREEN}S) Seleccionar este directorio: $dir${RESET}"
-    fi
-    echo "  0) Cancelar"
-    echo
-    ask "Opción: " sel
-
-    # Cancelar
-    if [[ "$sel" == "0" ]]; then
-      RUTA_SELECCIONADA=""
-      return 1
-    fi
-
-    # Seleccionar directorio actual (modo directorio)
-    if [[ "$modo" == "directorio" && ( "$sel" == "s" || "$sel" == "S" ) ]]; then
-      RUTA_SELECCIONADA="$dir"
-      return 0
-    fi
-
-    # Validar número
-    if ! [[ "$sel" =~ ^[0-9]+$ ]] || (( sel < 1 || sel > ${#items[@]} )); then
-      echo -e "${RED}Opción inválida${RESET}"; sleep 1; continue
-    fi
-
-    local elegido="${items[$((sel-1))]}"
-
-    # Subir un nivel
-    if [[ "$elegido" == ".." ]]; then
-      dir="$(dirname "$dir")"
-      continue
-    fi
-
-    # Es directorio
-    if [[ "$elegido" == 📁* ]]; then
-      local nombre
-      nombre=$(echo "$elegido" | sed 's/^📁 //' | sed 's|/$||')
-      dir="$dir/$nombre"
-      continue
-    fi
-
-    # Es archivo (solo en modo archivo)
-    if [[ "$elegido" == 📄* ]]; then
-      local nombre
-      nombre=$(echo "$elegido" | sed 's/^📄 //')
-      RUTA_SELECCIONADA="$dir/$nombre"
-      return 0
-    fi
   done
 }
 
 # ══════════════════════════════════════════════
 #  2. ARCHIVOS — ipfs add / get / cat / ls
 # ══════════════════════════════════════════════
+seleccionar_ruta() {
+  RUTA_SELECCIONADA=""
+  local mode=file
+  [[ "${1:-archivo}" == directorio ]] && mode=dir
+  browser_select local "$mode" "${HOME:-/}" || return 1
+  RUTA_SELECCIONADA="$BROWSER_SELECTED"
+}
+
+seleccionar_mfs_origen() {
+  MFS_ORIGEN=""
+  browser_select mfs any / || return 1
+  MFS_ORIGEN="$BROWSER_SELECTED"
+}
+
+seleccionar_mfs() {
+  MFS_SELECCIONADO=""
+  browser_select mfs dir / || return 1
+  MFS_SELECCIONADO="${BROWSER_SELECTED%/}/${1:-}"
+}
+
+# Existing Local/MFS forms, shared without entering another operational menu.
+mfs_download_to_local() {
+  seleccionar_mfs_origen
+  if [ -z "$MFS_ORIGEN" ]; then pause; return; fi
+  local cid_origen
+  cid_origen=$($IPFS files stat --format="<hash>" "$MFS_ORIGEN" 2>/dev/null)
+  if [ -z "$cid_origen" ]; then
+    echo -e "${RED}[ERROR] Could not get the CID of $MFS_ORIGEN${RESET}"
+    pause; return
+  fi
+  echo -e "${CYAN}  MFS source : $MFS_ORIGEN${RESET}"
+  echo -e "${CYAN}  CID        : $cid_origen${RESET}"
+  echo
+  seleccionar_ruta "directorio"
+  if [ -z "$RUTA_SELECCIONADA" ]; then pause; return; fi
+  local nombre_base
+  nombre_base=$(basename "$MFS_ORIGEN")
+  local destino_local="$RUTA_SELECCIONADA/$nombre_base"
+  echo -e "${CYAN}[INFO] Downloading to: $destino_local${RESET}"
+  if ! download_safe /ipfs/"$cid_origen" "$destino_local"; then
+    pause; return
+  fi
+  echo -e "${GREEN}[OK] Saved to: $destino_local${RESET}"
+  pause
+}
+
+mfs_add_local_content() {
+  local tipo_add dest
+  if ! ui_menu_select 'Add to MFS' 0 '' 1 'File' 2 'Directory' 0 'Cancel'; then return; fi
+  tipo_add="$MENU_SELECTED"
+  case "$tipo_add" in
+    1) seleccionar_ruta "archivo" ;;
+    2) seleccionar_ruta "directorio" ;;
+    *) return ;;
+  esac
+  if [ -z "$RUTA_SELECCIONADA" ]; then pause; return; fi
+  seleccionar_mfs "$(basename -- "$RUTA_SELECCIONADA")"
+  dest="$MFS_SELECCIONADO"
+  [[ -n "$dest" ]] || return
+  if [[ "$dest" != /* ]]; then
+    echo -e "${RED}[ERROR] MFS destination must start with /.${RESET}"
+    pause; return
+  fi
+  local -a add_args=(add -Q -p --to-files="$dest" --preserve-mode --preserve-mtime)
+  [[ -d "$RUTA_SELECCIONADA" ]] && add_args+=(-r)
+  if $IPFS "${add_args[@]}" "$RUTA_SELECCIONADA"; then
+    echo "[OK] Saved to MFS: $dest"
+  fi
+  pause
+}
+
 menu_archivos() {
   while true; do
-    header
-    echo -e "${YELLOW}[ ARCHIVOS ]${RESET}"
-    echo "  1) Agregar archivo a IPFS (add)"
-    echo "  2) Agregar directorio recursivo (add -r)"
-    echo "  3) Descargar desde MFS a local"
-    echo "  4) Agregar y guardar en MFS (add --to-files)"
-    echo "  5) Descargar contenido por CID (get)"
-    echo "  6) Ver contenido por CID (cat)"
-    echo "  7) Listar links de un CID (ls)"
-    echo "  8) Stats de un DAG (dag stat)"
-    echo "  9) Exportar DAG como .car (dag export)"
-    echo " 10) Importar .car (dag import)"
-    echo "  0) Volver"
-    echo
-    ask "Opción: " opt
+    if ! ui_menu_select 'Files / CID' 0 "${API:-Local node}" \
+      1 'Add local file to IPFS' 2 'Add local directory to IPFS' \
+      3 'Download CID to Local' 4 'Read CID content' \
+      5 'List CID links' 6 'CID DAG statistics' \
+      7 'Export CID as CAR' 8 'Import CAR' 0 'Back'; then return; fi
+    opt="$MENU_SELECTED"
     case $opt in
       1)
         seleccionar_ruta "archivo"
         if [ -z "$RUTA_SELECCIONADA" ]; then pause; continue; fi
-        local nombre_archivo
-        nombre_archivo=$(basename "$RUTA_SELECCIONADA")
-        seleccionar_mfs "$nombre_archivo"
-        if [ -z "$MFS_SELECCIONADO" ]; then pause; continue; fi
-        echo -e "${GREEN}Agregando: $RUTA_SELECCIONADA${RESET}"
+        echo -e "${CYAN}[INFO] Adding: $RUTA_SELECCIONADA${RESET}"
         local cid
-        cid=$($IPFS add -Q -p --preserve-mode --preserve-mtime "$RUTA_SELECCIONADA")
-        if [ -z "$cid" ]; then
-          echo -e "${RED}Error al agregar el archivo.${RESET}"
+        if ! cid=$($IPFS add -Q -p --preserve-mode --preserve-mtime "$RUTA_SELECCIONADA"); then
           pause; continue
         fi
-        echo -e "${GREEN}CID obtenido: $cid${RESET}"
-        echo -e "${GREEN}Copiando a MFS: $MFS_SELECCIONADO${RESET}"
-        $IPFS files cp /ipfs/"$cid" "$MFS_SELECCIONADO"
-        echo -e "${GREEN}✅ Listo. Archivo disponible en MFS: $MFS_SELECCIONADO${RESET}"
+        if [ -z "$cid" ]; then
+          echo -e "${RED}[ERROR] Could not add the file.${RESET}"
+          pause; continue
+        fi
+        echo -e "${GREEN}[OK] CID: $cid${RESET}"
+        echo "Added to IPFS with a pin; MFS was not changed."
         pause ;;
       2)
         seleccionar_ruta "directorio"
         if [ -z "$RUTA_SELECCIONADA" ]; then pause; continue; fi
-        local nombre_dir
-        nombre_dir=$(basename "$RUTA_SELECCIONADA")
-        seleccionar_mfs "$nombre_dir"
-        if [ -z "$MFS_SELECCIONADO" ]; then pause; continue; fi
-        ask "¿Agregar sin pin? (s/n): " nopin
-        echo -e "${GREEN}Agregando directorio: $RUTA_SELECCIONADA${RESET}"
+        ask "Add without a pin? [y/N]: " nopin
+        if ui_is_yes "$nopin"; then
+          echo "[WARN] Without a pin or MFS reference, GC may remove this content."
+        fi
+        echo -e "${CYAN}[INFO] Adding directory: $RUTA_SELECCIONADA${RESET}"
         local cid
-        if [[ "$nopin" =~ ^[Ss]$ ]]; then
-          cid=$($IPFS add -r -Q -p --preserve-mode --preserve-mtime --pin=false  "$RUTA_SELECCIONADA")
+        if ui_is_yes "$nopin"; then
+          if ! cid=$($IPFS add -r -Q -p --preserve-mode --preserve-mtime --pin=false "$RUTA_SELECCIONADA"); then
+            pause; continue
+          fi
         else
-          cid=$($IPFS add -r -Q -p --preserve-mode --preserve-mtime "$RUTA_SELECCIONADA")
+          if ! cid=$($IPFS add -r -Q -p --preserve-mode --preserve-mtime "$RUTA_SELECCIONADA"); then
+            pause; continue
+          fi
         fi
         if [ -z "$cid" ]; then
-          echo -e "${RED}Error al agregar el directorio.${RESET}"
+          echo -e "${RED}[ERROR] Could not add the directory.${RESET}"
           pause; continue
         fi
-        echo -e "${GREEN}CID obtenido: $cid${RESET}"
-        echo -e "${GREEN}Copiando a MFS: $MFS_SELECCIONADO${RESET}"
-        $IPFS files cp /ipfs/"$cid" "$MFS_SELECCIONADO"
-        echo -e "${GREEN}✅ Listo. Directorio disponible en MFS: $MFS_SELECCIONADO${RESET}"
+        echo -e "${GREEN}[OK] CID: $cid${RESET}"
+        echo "Added to IPFS; MFS was not changed."
         pause ;;
       3)
-        seleccionar_mfs_origen
-        if [ -z "$MFS_ORIGEN" ]; then pause; continue; fi
-        local cid_origen
-        cid_origen=$($IPFS files stat --format="<hash>" "$MFS_ORIGEN" 2>/dev/null)
-        if [ -z "$cid_origen" ]; then
-          echo -e "${RED}Error: no se pudo obtener el CID de $MFS_ORIGEN${RESET}"
-          pause; continue
+        ask "CID to download: " cid
+        seleccionar_ruta directorio
+        [[ -n "$RUTA_SELECCIONADA" ]] || continue
+        ask "Output name (new file/directory): " nombre_salida
+        if [[ -z "$nombre_salida" || "$nombre_salida" == */* || "$nombre_salida" == . || "$nombre_salida" == .. ]]; then
+          echo 'Invalid name.'; pause; continue
         fi
-        echo -e "${CYAN}  Origen MFS : $MFS_ORIGEN${RESET}"
-        echo -e "${CYAN}  CID        : $cid_origen${RESET}"
-        echo
-        seleccionar_ruta "directorio"
-        if [ -z "$RUTA_SELECCIONADA" ]; then pause; continue; fi
-        local nombre_base
-        nombre_base=$(basename "$MFS_ORIGEN")
-        local destino_local="$RUTA_SELECCIONADA/$nombre_base"
-        echo -e "${GREEN}Descargando hacia: $destino_local${RESET}"
-        $IPFS get /ipfs/"$cid_origen" -o "$destino_local"
-        echo -e "${GREEN}✅ Listo. Guardado en: $destino_local${RESET}"
+        dest="${RUTA_SELECCIONADA%/}/$nombre_salida"
+        download_safe "$cid" "$dest"
         pause ;;
       4)
-        seleccionar_ruta "directorio"
-        if [ -z "$RUTA_SELECCIONADA" ]; then pause; continue; fi
-        ask "Destino en MFS (ej: /galeria): " dest
-        $IPFS add -r -Q -p --to-files --preserve-mode --preserve-mtime "$dest" "$RUTA_SELECCIONADA"
-        pause ;;
-      5)
-        ask "CID a descargar: " cid
-        ask "Directorio de destino (Enter = actual): " dest
-        if [ -z "$dest" ]; then
-          $IPFS get "$cid"
-        else
-          $IPFS get -o "$dest" "$cid"
-        fi
-        pause ;;
-      6)
-        ask "CID o path: " cid
+        ask "CID or path: " cid
         $IPFS cat "$cid"
         pause ;;
+      5)
+        ask "CID or path: " cid
+        ui_show_result 'CID Links' ipfs_run ls -v -l "$cid"
+        pause ;;
+      6)
+        ask "CID: " cid
+        ui_show_result 'DAG Statistics' ipfs_run dag stat "$cid"
+        pause ;;
       7)
-        ask "CID o path: " cid
-        $IPFS ls -v -l "$cid"
+        ask "Root CID: " cid
+        seleccionar_ruta directorio
+        [[ -n "$RUTA_SELECCIONADA" ]] || continue
+        ask "Output filename (.car): " nombre_salida
+        if [[ -z "$nombre_salida" || "$nombre_salida" == */* || "$nombre_salida" == . || "$nombre_salida" == .. ]]; then
+          echo 'Invalid name.'; pause; continue
+        fi
+        out="${RUTA_SELECCIONADA%/}/$nombre_salida"
+        export_car_safe "$cid" "$out"
         pause ;;
       8)
-        ask "CID: " cid
-        $IPFS dag stat "$cid"
-        pause ;;
-      9)
-        ask "CID raíz: " cid
-        ask "Archivo de salida (.car): " out
-        $IPFS dag export "$cid" > "$out"
-        echo -e "${GREEN}Exportado a $out${RESET}"
-        pause ;;
-      10)
-        ask "Archivo .car: " archivo
+        seleccionar_ruta archivo
+        [[ -n "$RUTA_SELECCIONADA" ]] || continue
+        archivo="$RUTA_SELECCIONADA"
         $IPFS dag import "$archivo"
         pause ;;
       0) break ;;
-      *) echo -e "${RED}Opción inválida${RESET}"; sleep 1 ;;
+      *) echo -e "${RED}Invalid option.${RESET}"; sleep 1 ;;
     esac
   done
 }
@@ -485,38 +254,37 @@ menu_archivos() {
 # ══════════════════════════════════════════════
 menu_mfs() {
   while true; do
-    header
-    echo -e "${YELLOW}[ MFS — Mutable File System ]${RESET}"
-    echo "  1) Gestionar MFS (navegador interactivo)"
-    echo "  2) Crear directorio MFS (files mkdir)"
-    echo "  3) Copiar CID al MFS (files cp)"
-    echo "  4) Mover archivo en MFS (files mv)"
-    echo "  5) Eliminar archivo/dir MFS (files rm)"
-    echo "  6) Info de un path MFS (files stat)"
-    echo "  7) Leer archivo MFS (files read)"
-    echo "  8) Flush MFS (files flush)"
-    echo "  0) Volver"
-    echo
-    ask "Opción: " opt
+    if ! ui_menu_select 'MFS - Mutable File System' 1 "${API:-Local node}" \
+      1 'Browse MFS' 2 'Create MFS directory' 3 'Add Local content to MFS' \
+      4 'Copy CID into MFS' 5 'Download MFS entry to Local' \
+      6 'MFS path information / CID' 7 'Read MFS file' \
+      8 'Move MFS entry' '!9' 'Delete MFS entry' 10 'Flush MFS' \
+      0 'Back'; then return; fi
+    opt="$MENU_SELECTED"
     case $opt in
       1)
-        seleccionar_mfs_origen
-        pause ;;
+        navegar_mfs ;;
       2)
-        ask "Path a crear: " path
+        if ! browser_select mfs dir /; then continue; fi
+        ask "New directory name: " nombre_dest
+        if [[ -z "$nombre_dest" || "$nombre_dest" == */* || "$nombre_dest" == . || "$nombre_dest" == .. ]]; then
+          echo 'Invalid name.'; pause; continue
+        fi
+        path="${BROWSER_SELECTED%/}/$nombre_dest"
         $IPFS files mkdir -p "$path"
         pause ;;
-      3)
-        ask "CID fuente (ej: /ipfs/Qm...): " cid
+      3) mfs_add_local_content ;;
+      5) mfs_download_to_local ;;
+      4)
+        ask "Source CID (e.g. /ipfs/Qm...): " cid
         echo
-        echo -e "${CYAN}  ¿Es un archivo o directorio?${RESET}"
-        echo "  1) Archivo"
-        echo "  2) Directorio"
-        ask "Tipo: " tipo_cp
-        echo -e "${CYAN}  Navegá al directorio destino en MFS:${RESET}"
-        seleccionar_mfs_origen
-        if [ -z "$MFS_ORIGEN" ]; then pause; continue; fi
-        local dir_destino="$MFS_ORIGEN"
+        echo -e "${CYAN}  Choose the content type.${RESET}"
+        if ! ui_menu_select 'Content Type' 0 '' 1 'File' 2 'Directory' 0 'Cancel'; then continue; fi
+        tipo_cp="$MENU_SELECTED"
+        [[ "$tipo_cp" != 0 ]] || continue
+        echo -e "${CYAN}  Select the destination directory in MFS.${RESET}"
+        if ! browser_select mfs dir /; then pause; continue; fi
+        local dir_destino="$BROWSER_SELECTED"
         local stat_tipo
         stat_tipo=$($IPFS files stat --format="<type>" "$dir_destino" 2>/dev/null)
         [ "$stat_tipo" != "directory" ] && dir_destino=$(dirname "$dir_destino")
@@ -525,9 +293,9 @@ menu_mfs() {
         # Normalizar doble slash
         dir_destino="${dir_destino//\/\//\/}"
         if [[ "$tipo_cp" == "1" ]]; then
-          ask "Nombre del archivo (con extensión, ej: foto.jpg): " nombre_dest
+          ask "Filename (including extension, e.g. photo.jpg): " nombre_dest
         else
-          ask "Nombre del directorio: " nombre_dest
+          ask "Directory name: " nombre_dest
         fi
         local dest_final
         if [ "$dir_destino" = "/" ]; then
@@ -535,40 +303,61 @@ menu_mfs() {
         else
           dest_final="${dir_destino%/}/$nombre_dest"
         fi
-        echo -e "${GREEN}Copiando $cid → $dest_final${RESET}"
-        $IPFS files cp "$cid" "$dest_final"
-        echo -e "${GREEN}✅ Listo. Disponible en MFS: $dest_final${RESET}"
+        echo -e "${CYAN}[INFO] Copying $cid → $dest_final${RESET}"
+        if ! $IPFS files cp "$cid" "$dest_final"; then
+          pause; continue
+        fi
+        echo -e "${GREEN}[OK] Available in MFS: $dest_final${RESET}"
         pause ;;
-      4)
-        ask "Origen MFS: " src
-        ask "Destino MFS: " dest
-        $IPFS files mv "$src" "$dest"
+      8)
+        seleccionar_mfs_origen
+        [[ -n "$MFS_ORIGEN" ]] || continue
+        src="$MFS_ORIGEN"
+        if browser_select mfs dir /; then
+          dest="${BROWSER_SELECTED%/}/${src##*/}"
+          tipo_cp=$($IPFS files stat --format='<type>' "$src") || { pause; continue; }
+          [[ "$tipo_cp" == directory ]] && tipo_cp=1 || tipo_cp=0
+          printf 'Source: %q\nDestination: %q\n' "$src" "$dest"
+          if ui_confirm_inline "Move the selected MFS entry?"; then
+            mfs_transfer mv "$src" "$dest" "$tipo_cp"
+          fi
+        fi
         pause ;;
-      5)
-        ask "Path a eliminar: " path
-        ask "¿Es directorio? (s/n): " esdir
-        if [[ "$esdir" =~ ^[Ss]$ ]]; then
+      9)
+        seleccionar_mfs_origen
+        [[ -n "$MFS_ORIGEN" ]] || continue
+        path="$MFS_ORIGEN"
+        if [[ "$path" != /* || "$path" == "/" ]]; then
+          echo -e "${RED}[ERROR] Enter an absolute MFS path other than /.${RESET}"
+          pause; continue
+        fi
+        ui_confirm_inline "Delete $(printf '%q' "$path")?" || { pause; continue; }
+        esdir=$($IPFS files stat --format='<type>' "$path") || { pause; continue; }
+        if [[ "$esdir" == directory ]]; then
           $IPFS files rm -r "$path"
         else
           $IPFS files rm "$path"
         fi
         pause ;;
       6)
-        ask "Path MFS (Enter = /): " path
-        path="${path:-/}"
-        $IPFS files stat "$path"
+        seleccionar_mfs_origen
+        [[ -n "$MFS_ORIGEN" ]] || continue
+        path="$MFS_ORIGEN"
+        ui_show_result 'MFS Path Information' ipfs_run files stat "$path"
         pause ;;
       7)
-        ask "Path del archivo en MFS: " path
+        if ! browser_select mfs file /; then continue; fi
+        path="$BROWSER_SELECTED"
         $IPFS files read "$path"
         pause ;;
-      8)
-        ask "Path a flushear (Enter = /): " path
-        path="${path:-/}"
+      10)
+        seleccionar_mfs_origen
+        [[ -n "$MFS_ORIGEN" ]] || continue
+        path="$MFS_ORIGEN"
         $IPFS files flush "$path"
         pause ;;
       0) break ;;
-      *) echo -e "${RED}Opción inválida${RESET}"; sleep 1 ;;
+      *) echo -e "${RED}Invalid option.${RESET}"; sleep 1 ;;
     esac
   done
 }
@@ -576,41 +365,64 @@ menu_mfs() {
 # ══════════════════════════════════════════════
 #  4. PINS
 # ══════════════════════════════════════════════
+cli_sensitive_input_prompt() {
+  case "${CLI_CONFIRM_KIND:-}:$1" in
+    pins:3) printf 'CID to unpin:' ;;
+    ipns:5) printf 'Key name to delete:' ;;
+  esac
+  return 0
+}
+
+cli_sensitive_confirm_prompt() {
+  local target
+  printf -v target '%q' "${2:-}"
+  case "${CLI_CONFIRM_KIND:-}:$1" in
+    pins:3)
+      printf 'Remove pin: %s\nRemoving this pin does not run garbage collection.\nBlocks without another pin or MFS reference may be removed by a later GC.' "$target" ;;
+    ipns:5)
+      printf 'Delete key: %s\nThis removes the local private key. Without a backup you may lose the ability to update its IPNS name.' "$target" ;;
+  esac
+  return 0
+}
+
+cli_sensitive_menu_select() {
+  local CLI_CONFIRM_KIND="$1"
+  local UI_MENU_INPUT_PROMPT=cli_sensitive_input_prompt
+  local UI_MENU_CONFIRM_PROMPT=cli_sensitive_confirm_prompt
+  shift
+  ui_menu_select "$@"
+}
+
 menu_pins() {
   while true; do
-    header
-    echo -e "${YELLOW}[ PINS ]${RESET}"
-    echo "  1) Listar pins"
-    echo "  2) Agregar pin (pin add)"
-    echo "  3) Eliminar pin (pin rm)"
-    echo "  4) Verificar pins (pin verify)"
-    echo "  0) Volver"
-    echo
-    ask "Opción: " opt
+    if ! cli_sensitive_menu_select pins 'Pins' 1 "${API:-Local node}" \
+      1 'List pins' 2 'Add pin' '!3' 'Remove pin' 4 'Verify pins' 0 'Back'; then return; fi
+    opt="$MENU_SELECTED"
     case $opt in
       1)
-        echo -e "  a) Todos  b) Recursivos  c) Directos  d) Indirectos"
-        ask "Tipo (Enter = todos): " tipo
+        if ! ui_menu_select 'Pin Type' a '' a 'All' b 'Recursive' c 'Direct' d 'Indirect' 0 'Cancel'; then continue; fi
+        tipo="$MENU_SELECTED"
+        [[ "$tipo" != 0 ]] || continue
         case $tipo in
-          b) $IPFS pin ls --type=recursive ;;
-          c) $IPFS pin ls --type=direct ;;
-          d) $IPFS pin ls --type=indirect ;;
-          *) $IPFS pin ls ;;
+          b) ui_show_result 'Recursive Pins' ipfs_run pin ls --type=recursive ;;
+          c) ui_show_result 'Direct Pins' ipfs_run pin ls --type=direct ;;
+          d) ui_show_result 'Indirect Pins' ipfs_run pin ls --type=indirect ;;
+          *) ui_show_result 'All Pins' ipfs_run pin ls ;;
         esac
         pause ;;
       2)
-        ask "CID a pinear: " cid
-        $IPFS pin add "$cid"
-        pause ;;
+        ui_form_header 'Add Pin' 'Enter saves the field | Esc cancels'
+        ui_read_field "CID to pin: " cid || continue
+        [[ -n "$cid" ]] || continue
+        ui_show_result 'Add Pin' ipfs_run pin add "$cid" ;;
       3)
-        ask "CID a despinear: " cid
-        $IPFS pin rm "$cid"
-        pause ;;
+        cid="$MENU_INPUT_VALUE"
+        ui_show_result 'Remove Pin' ipfs_run pin rm "$cid" ;;
       4)
-        $IPFS pin verify
+        ui_show_result 'Pin Verification' ipfs_run pin verify
         pause ;;
       0) break ;;
-      *) echo -e "${RED}Opción inválida${RESET}"; sleep 1 ;;
+      *) echo -e "${RED}Invalid option.${RESET}"; sleep 1 ;;
     esac
   done
 }
@@ -620,47 +432,40 @@ menu_pins() {
 # ══════════════════════════════════════════════
 menu_red() {
   while true; do
-    header
-    echo -e "${YELLOW}[ RED / SWARM ]${RESET}"
-    echo "  1) Peers conectados (swarm peers)"
-    echo "  2) Direcciones del nodo (swarm addrs local)"
-    echo "  3) Conectar a peer (swarm connect)"
-    echo "  4) Desconectar peer (swarm disconnect)"
-    echo "  5) Buscar peer en DHT (routing findpeer)"
-    echo "  6) Buscar proveedores de CID (routing findprovs)"
-    echo "  7) Ping a un peer"
-    echo "  8) Listar bootstrap peers"
-    echo "  0) Volver"
-    echo
-    ask "Opción: " opt
+    if ! ui_menu_select 'Network / Swarm' 1 "Connected node: ${API:-direct local}" \
+      1 'Connected peers' 2 'Node addresses' 3 'Find peer' \
+      4 'Find CID providers' 5 'List bootstrap peers' \
+      6 'Connect to peer' '!7' 'Disconnect peer' 8 'Ping peer (Ctrl+C to stop)' 0 'Back'; then return; fi
+    opt="$MENU_SELECTED"
     case $opt in
-      1) $IPFS swarm peers; pause ;;
-      2) $IPFS swarm addrs local; pause ;;
-      3)
-        ask "Multiaddr del peer: " peer
+      1) ui_show_result 'Connected Peers' ipfs_run swarm peers ;;
+      2) ui_show_result 'Node Addresses' ipfs_run swarm addrs local ;;
+      6)
+        ask "Peer multiaddr: " peer
         $IPFS swarm connect "$peer"
         pause ;;
-      4)
-        ask "Multiaddr del peer: " peer
+      7)
+        ask "Peer multiaddr: " peer
         $IPFS swarm disconnect "$peer"
         pause ;;
-      5)
+      3)
         ask "PeerID: " peer
-        $IPFS routing findpeer "$peer"
+        ui_show_result 'Find Peer' ipfs_run routing findpeer "$peer"
         pause ;;
-      6)
+      4)
         ask "CID: " cid
-        $IPFS routing findprovs "$cid"
-        pause ;;
-      7)
-        ask "PeerID: " peer
-        $IPFS ping "$peer"
+        ui_show_result 'CID Providers' ipfs_run routing findprovs "$cid"
         pause ;;
       8)
-        $IPFS bootstrap list
+        ask "PeerID: " peer
+        echo -e "${CYAN}[INFO] Ping from the connected node — Ctrl+C to stop${RESET}"
+        $IPFS ping "$peer"
+        pause ;;
+      5)
+        ui_show_result 'Bootstrap Peers' ipfs_run bootstrap list
         pause ;;
       0) break ;;
-      *) echo -e "${RED}Opción inválida${RESET}"; sleep 1 ;;
+      *) echo -e "${RED}Invalid option.${RESET}"; sleep 1 ;;
     esac
   done
 }
@@ -670,30 +475,24 @@ menu_red() {
 # ══════════════════════════════════════════════
 menu_repo() {
   while true; do
-    header
-    echo -e "${YELLOW}[ REPOSITORIO ]${RESET}"
-    echo "  1) Stats del repo"
-    echo "  2) Garbage collection (repo gc)"
-    echo "  3) Verificar integridad (repo verify)"
-    echo "  4) Ver CIDs locales (refs local)"
-    echo "  5) Estadísticas de provide"
-    echo "  0) Volver"
-    echo
-    ask "Opción: " opt
+    if ! ui_menu_select 'Repository' 1 "${API:-Local node}" \
+      1 'Repository statistics' '!2' 'Garbage collection (GC)' \
+      3 'Verify integrity' 4 'List local CIDs' \
+      5 'Provide stat (experimental)' 0 'Back'; then return; fi
+    opt="$MENU_SELECTED"
     case $opt in
-      1) $IPFS repo stat; pause ;;
+      1) ui_show_result 'Repository Statistics' ipfs_run repo stat ;;
       2)
-        echo -e "${RED}⚠️  Esto eliminará bloques sin pin ni referencia MFS${RESET}"
-        ask "¿Confirmar? (s/n): " confirm
-        if [[ "$confirm" =~ ^[Ss]$ ]]; then
+        echo -e "${YELLOW}[WARN] This removes blocks without a pin or MFS reference.${RESET}"
+        if ui_confirm_inline "Run garbage collection?"; then
           $IPFS repo gc
         fi
         pause ;;
-      3) $IPFS repo verify; pause ;;
-      4) $IPFS refs local; pause ;;
-      5) $IPFS stats provide; pause ;;
+      3) ui_show_result 'Repository Integrity' ipfs_run repo verify ;;
+      4) ui_show_result 'Local CIDs' ipfs_run refs local ;;
+      5) ui_show_result 'Provide Statistics' ipfs_run provide stat ;;
       0) break ;;
-      *) echo -e "${RED}Opción inválida${RESET}"; sleep 1 ;;
+      *) echo -e "${RED}Invalid option.${RESET}"; sleep 1 ;;
     esac
   done
 }
@@ -703,59 +502,43 @@ menu_repo() {
 # ══════════════════════════════════════════════
 menu_ipns() {
   while true; do
-    header
-    echo -e "${YELLOW}[ IPNS / CLAVES ]${RESET}"
-    echo "  1) Publicar CID en IPNS (name publish)"
-    echo "  2) Resolver nombre IPNS (name resolve)"
-    echo "  3) Actualizar lista de claves"
-    echo "  4) Generar nueva clave (key gen)"
-    echo "  5) Eliminar clave (key rm)"
-    echo "  0) Volver"
-    echo
-    echo -e "${CYAN}  Claves disponibles:${RESET}"
-    $IPFS key list -l 2>/dev/null | sed 's/^/    /'
-    echo
-    ask "Opción: " opt
+    if ! cli_sensitive_menu_select ipns 'IPNS / Keys' 0 "${API:-Local node}" \
+      1 'Publish CID to IPNS' 2 'Resolve IPNS name' 3 'List keys' \
+      4 'Generate key' '!5' 'Delete key' 0 'Back'; then return; fi
+    opt="$MENU_SELECTED"
     case $opt in
       1)
-        echo -e "${CYAN}  Seleccioná el archivo o directorio del MFS a publicar:${RESET}"
+        echo -e "${CYAN}  Select the MFS file or directory to publish.${RESET}"
         seleccionar_mfs_origen
         if [ -z "$MFS_ORIGEN" ]; then pause; continue; fi
         local cid_pub
         cid_pub=$($IPFS files stat --format="<hash>" "$MFS_ORIGEN" 2>/dev/null)
         if [ -z "$cid_pub" ]; then
-          echo -e "${RED}Error: no se pudo obtener el CID de $MFS_ORIGEN${RESET}"
+          echo -e "${RED}[ERROR] Could not get the CID of $MFS_ORIGEN${RESET}"
           pause; continue
         fi
-        clear
-        header
-        echo -e "${CYAN}  Path MFS : $MFS_ORIGEN${RESET}"
-        echo -e "${CYAN}  CID      : $cid_pub${RESET}"
-        echo
-        echo -e "${YELLOW}  Claves disponibles:${RESET}"
-        $IPFS key list -l 2>/dev/null | sed 's/^/    /'
-        echo
-        ask "Nombre de clave (Enter = self): " clave
+        local clave
+        ui_form_header 'Publish to IPNS' "MFS path: $(printf '%q' "$MFS_ORIGEN")" "CID: $cid_pub" \
+          'Available keys | Enter uses self | Esc cancels'
+        "$IPFS" key ls -l 2>/dev/null | sed 's/^/    /'
+        ui_read_field 'Key name (Enter = self): ' clave || continue
         clave="${clave:-self}"
-        $IPFS name publish --key="$clave" /ipfs/"$cid_pub"
-        pause ;;
+        ui_show_result 'IPNS Publication' ipfs_run name publish --key="$clave" "/ipfs/$cid_pub"
+        ;;
       2)
-        ask "Nombre IPNS o PeerID: " nombre
-        $IPFS name resolve "$nombre"
+        ui_read_field "IPNS name or PeerID: " nombre || continue
+        ui_show_result 'IPNS Resolution' ipfs_run name resolve "$nombre"
         pause ;;
       3)
-        echo -e "${GREEN}Lista actualizada.${RESET}"
-        sleep 1 ;;
+        ui_show_result 'Keys' ipfs_run key ls -l ;;
       4)
-        ask "Nombre de la nueva clave: " nombre
-        $IPFS key gen "$nombre"
-        pause ;;
+        ui_read_field "New key name: " nombre || continue
+        ui_show_result 'Generate Key' ipfs_run key gen "$nombre" ;;
       5)
-        ask "Nombre de la clave a eliminar: " nombre
-        $IPFS key rm "$nombre"
-        pause ;;
+        nombre="$MENU_INPUT_VALUE"
+        ui_show_result 'Delete Key' ipfs_run key rm "$nombre" ;;
       0) break ;;
-      *) echo -e "${RED}Opción inválida${RESET}"; sleep 1 ;;
+      *) echo -e "${RED}Invalid option.${RESET}"; sleep 1 ;;
     esac
   done
 }
@@ -764,53 +547,31 @@ menu_ipns() {
 #  8. COMANDO LIBRE
 # ══════════════════════════════════════════════
 menu_libre() {
+  local cmd
+  local -a args
   while true; do
-    header
-    echo -e "${YELLOW}[ COMANDO PERSONALIZADO ]${RESET}"
-    echo "  Escribe el subcomando ipfs que quieras ejecutar."
-    echo "  Ejemplo: files stat /  |  pin ls  |  swarm peers"
-    echo ""
-    echo "  #" 
-    echo "  config --bool Provide.DHT.SweepEnabled true/false "
-    echo "  Escribe '0' para volver al menú principal."
-    echo
-    ask "ipfs > " cmd
-    [ "$cmd" = "0" ] && break
-    $IPFS $cmd
-    pause
+    ui_form_header 'Custom IPFS Command' "${API:-Direct local node}" \
+      'Enter the IPFS subcommand and space-separated arguments.' \
+      'Examples: id | files stat / | swarm peers' \
+      'Enter runs the command | Esc or 0 returns'
+    ui_read_field 'ipfs > ' cmd || return 0
+    [[ "$cmd" != 0 ]] || return 0
+    read -r -a args <<< "$cmd"
+    (( ${#args[@]} > 0 )) || continue
+    case "${args[0]}:${args[1]:-}" in
+      id:|version:|files:stat|repo:stat|stats:bitswap|diag:sys|key:ls|name:resolve)
+        ui_show_result 'IPFS Result' ipfs_run "${args[@]}" || : ;;
+      *) "$IPFS" "${args[@]}" || :; ui_wait_return ;;
+    esac
   done
 }
 
 # ══════════════════════════════════════════════
 #  MENÚ PRINCIPAL
 # ══════════════════════════════════════════════
-while true; do
-  header
-  #echo -e "${GREEN}  Nodo: $API${RESET}"
-  #echo
-  echo "  1) Info del nodo"
-  echo "  2) Archivos (add / get / cat)"
-  echo "  3) MFS (files ls / cp / rm...)"
-  echo "  4) Pins"
-  echo "  5) Red / Swarm"
-  echo "  6) Repositorio y GC"
-  echo "  7) IPNS y claves"
-  echo "  8) Comando personalizado"
-  echo
-  echo "  0) Salir"
-  echo
-  ask "Opción: " opt
-  case $opt in
-    1) menu_nodo ;;
-    2) menu_archivos ;;
-    3) menu_mfs ;;
-    4) menu_pins ;;
-    5) menu_red ;;
-    6) menu_repo ;;
-    7) menu_ipns ;;
-    8) menu_libre ;;
-    #0) echo -e "${GREEN}Hasta luego.${RESET}"; exit 0 ;;
-    0) exit 0 ;;
-    *) echo -e "${RED}Opción inválida${RESET}"; sleep 1 ;;
-  esac
-done
+source "$CLI_DIR/../lib/manager-menus.sh"
+
+# Loading functions from main.sh must not enter another menu or query a node.
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+  manager_main_menu
+fi

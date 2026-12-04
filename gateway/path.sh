@@ -5,23 +5,25 @@
 # =============================================================================
 
 set -euo pipefail
+umask 077
+LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../lib" && pwd)"
+source "$LIB_DIR/caddy-guard.sh"
+source "$LIB_DIR/confirm.sh"
 
 # --- Colores ---
-RED='\033[0;31m'
-GREEN='\033[0;32m'
-YELLOW='\033[1;33m'
-CYAN='\033[0;97m'
-NC='\033[0m'
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")/../lib" && pwd)/module-ui.sh"
+ui_module_init 'Gateway Setup'
 
-# --- Funciones Visuales ---
-banner() {
-    echo -e "\n${CYAN}╔══════════════════════════════════════════════════════════════╗"
-    printf "║  %-60s║\n" "$1"
-    echo -e "╚══════════════════════════════════════════════════════════════╝${NC}\n"
-}
-info()    { echo -e "${GREEN}[INFO]${NC}  $1"; }
-warn()    { echo -e "${YELLOW}[WARN]${NC}  $1"; }
-confirm() { local _r; read -p "$(echo -e "${YELLOW}[?]${NC} $1 [s/N]: ")" _r; [[ "${_r,,}" == "s" ]]; }
+RED="$UI_MODULE_ERROR"
+GREEN="$UI_MODULE_OK"
+YELLOW="$UI_MODULE_WARN"
+CYAN="$UI_MODULE_INFO"
+NC="$UI_MODULE_RESET"
+
+banner() { ui_module_section "$1"; }
+info() { ui_module_info "$1"; }
+warn() { ui_module_warn "$1"; }
+confirm() { ui_confirm_inline "$1"; }
 
 # --- Variables de Contexto ---
 user_name="${IPFS_USER:-${SUDO_USER:-$USER}}"
@@ -33,49 +35,50 @@ DATE=$(date +"%Y%m%d-%H%M")
 # =============================================================================
 #  1. ANÁLISIS DE REQUISITOS
 # =============================================================================
-banner "Análisis de Requisitos: Gateway SSL"
+ui_module_header
+banner "Requirements Check: SSL Gateway"
 
 if ! command -v caddy &>/dev/null; then
-    warn "Caddy no está instalado. Ejecuta la Subopción 1 primero."
+    warn "Caddy is not installed. Run sub-option 1 first."
     exit 1
 fi
 
 if ! command -v jq &>/dev/null; then
-    info "Instalando jq para edición de archivos..."
+    info "Installing jq for file editing..."
     sudo apt update && sudo apt install -y jq
 fi
 
 # =============================================================================
 #  2. RECOLECCIÓN DE DATOS
 # =============================================================================
-read -p "  🌐 Ingresa el dominio para el Gateway: " DOMAIN
+read -r -p "  🌐 Gateway domain: " DOMAIN
 
 if [[ -z "$DOMAIN" ]]; then
-    warn "El dominio es obligatorio."
+    warn "The domain is required."
     exit 1
 fi
 
 echo -e "\n  ${YELLOW}┌─────────────────────────────────────────────┐"
-printf "  │  %-43s│\n" "RESUMEN DE OPERACIÓN (MODO SEGURO)"
+printf "  │  %-43s│\n" "OPERATION SUMMARY (SAFE MODE)"
 echo "  ├─────────────────────────────────────────────┤"
-printf "  │  %-20s %-22s│\n" "Usuario IPFS:" "$user_name"
-printf "  │  %-20s %-22s│\n" "Dominio SSL:" "$DOMAIN"
-printf "  │  %-20s %-22s│\n" "Método:" "Edición Offline (Evita Bloqueo RPC)"
+printf "  │  %-20s %-22s│\n" "IPFS user:" "$user_name"
+printf "  │  %-20s %-22s│\n" "SSL domain:" "$DOMAIN"
+printf "  │  %-20s %-22s│\n" "Method:" "Offline edit (no RPC lock)"
 echo -e "  └─────────────────────────────────────────────┘${NC}\n"
 
-if ! confirm "¿Deseas aplicar esta configuración?"; then
+if ! confirm "Apply this configuration?"; then
     exit 0
 fi
 
 # =============================================================================
 #  3. APLICACIÓN CON PARADA PREVIA (Soluciona Access Denied)
 # =============================================================================
-banner "Aplicando Configuración"
+banner "Applying Configuration"
 
 rollback() {
     local exit_code=$?
     if [ $exit_code -ne 0 ]; then
-        warn "¡Error detectado! Revirtiendo cambios..."
+        warn "Error detected! Reverting changes..."
         [ -f "${CONFIG_PATH}.bak" ] && sudo cp "${CONFIG_PATH}.bak" "$CONFIG_PATH"
         [ -f "/etc/caddy/Caddyfile.bak" ] && sudo cp "/etc/caddy/Caddyfile.bak" "/etc/caddy/Caddyfile"
         sudo chown "$user_name:$user_name" "$CONFIG_PATH" || true
@@ -85,7 +88,11 @@ rollback() {
 trap rollback ERR
 
 # --- Backups y Parada de Seguridad ---
-info "Creando backups y deteniendo servicios para edición..."
+if ! check_caddy_replacement; then
+    info "Operation cancelled; configuration was not modified."
+    exit 0
+fi
+info "Creating backups and stopping services for editing..."
 sudo cp "$CONFIG_PATH" "${CONFIG_PATH}.bak"
 [[ -f /etc/caddy/Caddyfile ]] && sudo cp /etc/caddy/Caddyfile "/etc/caddy/Caddyfile.bak"
 
@@ -96,21 +103,19 @@ if systemctl is-active --quiet ipfs; then
 fi
 
 # --- Edición con JQ (Offline) ---
-info "Limpiando API y configurando Gateway/Swarm vía JQ..."
+info "Configuring Gateway/WebSocket while preserving API settings and transports..."
 
 # Realizamos todos los cambios en un solo paso de JQ
-sudo jq --arg domain "https://$DOMAIN" '
-    .API = {"HTTPHeaders": {}} |
-    .Addresses.Gateway = "/ip4/127.0.0.1/tcp/8080" |
-    .Addresses.Swarm = ["/ip4/0.0.0.0/tcp/4001", "/ip4/0.0.0.0/tcp/8081/ws", "/ip6/::/tcp/4001"]
-' "$CONFIG_PATH" > "${CONFIG_PATH}.tmp"
+sudo jq --arg mode gateway --arg domain "https://$DOMAIN" --arg user "" --arg pass "" \
+    -f "$LIB_DIR/gateway-config.jq" "$CONFIG_PATH" > "${CONFIG_PATH}.tmp"
 
 sudo mv "${CONFIG_PATH}.tmp" "$CONFIG_PATH"
 sudo chown "$user_name:$user_name" "$CONFIG_PATH"
 
 # --- Configuración Caddyfile ---
-info "Actualizando Caddyfile..."
+info "Updating Caddyfile..."
 CADDY_CONTENT=$(cat <<EOF
+# Managed by IPFS Manager CLI
 # 1. Swarm WebSocket con SSL
 $DOMAIN:4002 {
     reverse_proxy localhost:8081
@@ -125,30 +130,32 @@ $DOMAIN {
 EOF
 )
 echo "$CADDY_CONTENT" | sudo tee /etc/caddy/Caddyfile > /dev/null
+sudo chmod 644 /etc/caddy/Caddyfile
+sudo caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
 
 # =============================================================================
 #  4. REINICIO Y VERIFICACIÓN
 # =============================================================================
-banner "Reiniciando Servicios"
+banner "Restarting Services"
 
-info "Iniciando IPFS..."
+info "Starting IPFS..."
 sudo systemctl daemon-reload
 sudo systemctl start ipfs
 
-info "Reiniciando Caddy..."
+info "Restarting Caddy..."
 sudo systemctl restart caddy
 
 # Verificación de salud
 sleep 2
 if systemctl is-active --quiet ipfs && systemctl is-active --quiet caddy; then
-    banner "¡Configuración Exitosa!"
-    info "Gateway SSL activo: ${CYAN}https://$DOMAIN${NC}"
-    info "Swarm WS activo: ${CYAN}wss://$DOMAIN:4002${NC}"
+    banner "Configuration Successful!"
+    info "SSL Gateway active: ${CYAN}https://$DOMAIN${NC}"
+    info "Swarm WS active: ${CYAN}wss://$DOMAIN:4002${NC}"
     echo ""
-    info "Visita: https://${CYAN}$DOMAIN${NC}/ipfs/bafkreig24ijzqxj3cxdp6yh6ia2ysxzvxsfnd6rzahxxjv6ofcuix52wtq"
-    info "Si ves el logo de IPFS, el Gateway fue configurado correctamente."
+    info "Visit: https://${CYAN}$DOMAIN${NC}/ipfs/bafkreig24ijzqxj3cxdp6yh6ia2ysxzvxsfnd6rzahxxjv6ofcuix52wtq"
+    info "If you see the IPFS logo, the Gateway was configured correctly."
     echo ""
 else
-    warn "Los servicios se configuraron pero alguno no pudo arrancar."
-    warn "Revisa: journalctl -xeu ipfs"
+    warn "Services were configured, but one or more could not start."
+    warn "Check: journalctl -xeu ipfs"
 fi
