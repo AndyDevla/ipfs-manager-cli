@@ -1,0 +1,461 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="A Bash toolkit for installing and operating Kubo, configuring Caddy, and managing IPFS content. Node operations use the installed ipfs client.">
+  <meta name="theme-color" content="#0d1418">
+  <title>IPFS Manager CLI · Set up and operate a Kubo node</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0c1114;
+      --surface: #11191e;
+      --screen: #0a1115;
+      --raised: #162127;
+      --line: #2a383f;
+      --ink: #eef4f5;
+      --muted: #a6b7bd;
+      --soft: #82969e;
+      --accent: #7debb4;
+      --accent-rgb: 125, 235, 180;
+      --on-accent: #10271e;
+      --focus: #beeeda;
+      --mono: ui-monospace, "Cascadia Code", "Liberation Mono", monospace;
+      --sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+    body.manager {
+      --accent: #9cc6ff;
+      --accent-rgb: 156, 198, 255;
+      --on-accent: #112642;
+      --focus: #cfdefc;
+    }
+    *, *::before, *::after { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    html { scroll-behavior: smooth; }
+    body { margin: 0; background: var(--bg); color: var(--ink); font: 1rem/1.6 var(--sans); }
+    h1, h2, h3, p, figure { margin: 0; }
+    h1, h2, h3 { line-height: 1.14; }
+    h1 { font-size: clamp(2.75rem, 5.05vw, 4.7rem); font-weight: 720; letter-spacing: -.065em; }
+    h2 { font-size: clamp(1.9rem, 3.5vw, 2.85rem); font-weight: 690; letter-spacing: -.05em; }
+    h3 { font-size: 1.14rem; font-weight: 680; letter-spacing: -.02em; }
+    a { color: var(--accent); text-underline-offset: .18em; }
+    a:hover { color: var(--focus); }
+    button { color: inherit; font: inherit; cursor: pointer; }
+    button:disabled { cursor: default; }
+    code, kbd, pre { font-family: var(--mono); font-size: .9em; }
+    code { overflow-wrap: anywhere; }
+    kbd { display: inline-block; min-width: 1.35rem; padding: 0 .28rem; border: 1px solid #43545c; border-radius: .28rem; color: var(--ink); text-align: center; }
+    :focus-visible { outline: 2px solid var(--focus); outline-offset: 4px; }
+    .shell { width: min(74rem, calc(100% - 4rem)); margin-inline: auto; }
+    .skip { position: absolute; inset: .5rem auto auto .5rem; z-index: 2; padding: .5rem 1rem; background: var(--ink); color: var(--bg); transform: translateY(-180%); }
+    .skip:focus { transform: translateY(0); }
+    .masthead { border-bottom: 1px solid var(--line); background: #0d1418; }
+    .masthead .shell, .footer .shell { display: flex; justify-content: space-between; align-items: center; gap: 1rem 2rem; }
+    .masthead .shell { min-height: 4.5rem; padding-block: .65rem; }
+    .brand { display: inline-flex; gap: .68rem; align-items: center; color: var(--ink); white-space: nowrap; text-decoration: none; font-size: 1rem; font-weight: 680; letter-spacing: -.025em; }
+    .brand-icon { display: grid; flex: 0 0 2.12rem; width: 2.12rem; height: 2.12rem; place-items: center; border: 1px solid rgba(var(--accent-rgb), .4); border-radius: .52rem; background: rgba(var(--accent-rgb), .1); color: var(--accent); font: 700 .9rem/1 var(--mono); letter-spacing: -.12em; }
+    .nav { display: flex; gap: .4rem 1.4rem; align-items: center; flex-wrap: wrap; }
+    .nav a { color: var(--muted); text-decoration: none; font-size: .9rem; }
+    .nav a:hover { color: var(--ink); }
+    .nav .repo-link { border: 1px solid var(--line); border-radius: .5rem; padding: .35rem .72rem; color: var(--ink); }
+    .hero {
+      position: relative; isolation: isolate; border-bottom: 1px solid var(--line);
+      background: radial-gradient(ellipse at 75% 30%, rgba(var(--accent-rgb), .075), transparent 68%);
+    }
+    .hero::before {
+      position: absolute; z-index: -1; inset: 0; content: ""; pointer-events: none;
+      background-image: linear-gradient(to right, rgba(var(--accent-rgb), .07) 1px, transparent 1px), linear-gradient(to bottom, rgba(var(--accent-rgb), .07) 1px, transparent 1px);
+      background-size: 3rem 3rem; mask-image: radial-gradient(ellipse at 78% 27%, #000, transparent 72%);
+    }
+    .hero .shell { padding-block: clamp(3.5rem, 7vw, 6.75rem); display: grid; grid-template-columns: minmax(0, .91fr) minmax(0, 1.09fr); gap: 2.75rem; align-items: center; }
+    .branch { display: inline-flex; align-items: center; gap: .65rem; margin-bottom: 1.3rem; font: .85rem/1.35 var(--mono); }
+    .branch > span { color: var(--muted); }
+    .branch a { border: 1px solid rgba(var(--accent-rgb), .34); border-radius: .3rem; padding: .12rem .45rem; background: rgba(var(--accent-rgb), .075); text-decoration: none; }
+    .hero h1 span { display: block; color: var(--accent); }
+    .lede { max-width: 35rem; margin-top: 1.25rem; font-size: clamp(1rem, 1.65vw, 1.18rem); color: var(--muted); }
+    .requirement { margin-top: 1.35rem; border-left: .18rem solid var(--accent); padding: .68rem .8rem; background: linear-gradient(90deg, rgba(var(--accent-rgb), .1), transparent); }
+    .requirement strong { display: block; color: var(--ink); font-size: 1rem; font-weight: 690; }
+    .requirement span { display: block; color: var(--muted); }
+    .actions { display: flex; align-items: center; flex-wrap: wrap; gap: .65rem; margin-top: 1.45rem; }
+    .button { display: inline-flex; align-items: center; justify-content: center; min-height: 2.65rem; padding: .54rem .9rem; border: 1px solid var(--line); border-radius: .46rem; background: var(--raised); color: var(--ink); font-size: .91rem; line-height: 1.25; font-weight: 640; text-decoration: none; }
+    .button:hover { background: #213037; color: var(--ink); }
+    .primary { border-color: var(--accent); background: var(--accent); color: var(--on-accent); }
+    .primary:hover { border-color: var(--focus); background: var(--focus); color: var(--on-accent); }
+    .button:disabled { opacity: .55; }
+    .terminal { overflow: hidden; border: 1px solid #3b4d54; border-radius: .9rem; background: var(--screen); box-shadow: 0 1.4rem 3.5rem #0007; font-family: var(--mono); }
+    .terminal:focus-within { border-color: rgba(var(--accent-rgb), .65); }
+    .terminal-top, .terminal-context { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: .35rem .65rem; padding-inline: 1rem; }
+    .terminal-top { min-height: 3.12rem; background: var(--raised); border-bottom: 1px solid var(--line); font-size: .91rem; }
+    .terminal-top strong { font-weight: 650; }
+    .simulation { padding: .15rem .43rem; border: 1px solid var(--line); border-radius: .3rem; color: var(--muted); font-size: .8rem; }
+    .terminal-context { min-height: 2.88rem; padding-block: .34rem; border-bottom: 1px solid var(--line); color: var(--muted); font-size: .85rem; }
+    .terminal-context .scope { color: var(--accent); }
+    .panes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); min-height: 13rem; }
+    .pane + .pane { border-left: 1px solid var(--line); }
+    .pane-title { display: flex; gap: .25rem .55rem; flex-wrap: wrap; align-items: baseline; padding: .6rem .75rem; border-bottom: 1px solid var(--line); background: #111a1e; font-size: .9rem; font-weight: 650; letter-spacing: 0; }
+    .pane-title code { color: var(--muted); font-size: .86rem; font-weight: 400; }
+    .file-list { margin: 0; padding: .38rem; list-style: none; }
+    .file { display: grid; grid-template-columns: 2.45rem minmax(0, 1fr) auto; width: 100%; gap: .35rem; align-items: baseline; border: 1px solid transparent; border-radius: .3rem; padding: .42rem .42rem; background: transparent; font: .86rem/1.4 var(--mono); text-align: left; }
+    button.file:not(:disabled):hover { border-color: var(--line); background: var(--raised); }
+    button.file[aria-pressed="true"] { border-color: rgba(var(--accent-rgb), .35); background: rgba(var(--accent-rgb), .13); }
+    .file-kind { color: var(--accent); font-size: .78rem; font-weight: 650; }
+    .file-size { justify-self: end; color: var(--muted); font-size: .79rem; white-space: nowrap; }
+    .file-name { overflow-wrap: anywhere; }
+    .terminal-actions { display: flex; gap: .5rem; align-items: center; flex-wrap: wrap; padding: .7rem 1rem; border-top: 1px solid var(--line); background: #101a1f; }
+    .terminal-actions .button { min-height: 2.25rem; font-family: var(--sans); font-size: .875rem; }
+    .terminal-status { min-height: 3rem; display: flex; align-items: center; padding: .55rem 1rem; border-top: 1px solid var(--line); color: var(--muted); font-size: .85rem; }
+    .terminal-noscript { padding: .55rem 1rem; border-top: 1px solid var(--line); color: var(--muted); font-size: .88rem; }
+    .service-view { padding: .8rem 1rem 1rem; min-height: 13rem; }
+    .service-view h3 { margin-bottom: .55rem; color: var(--ink); font: 650 .94rem/1.4 var(--mono); }
+    .terminal-menu { margin: 0; padding: 0; list-style: none; }
+    .terminal-menu-item { display: grid; grid-template-columns: 1.35rem minmax(0, 1fr); align-items: baseline; gap: .5rem; width: 100%; padding: .46rem .58rem; border: 1px solid transparent; border-radius: .32rem; color: var(--muted); background: transparent; font: .87rem/1.4 var(--mono); text-align: left; }
+    .terminal-menu button { border-color: rgba(var(--accent-rgb), .4); background: rgba(var(--accent-rgb), .12); color: var(--ink); }
+    .terminal-menu button:hover { background: rgba(var(--accent-rgb), .2); }
+    .menu-key { color: var(--accent); }
+    .service-list { margin: 0; border: 1px solid var(--line); border-radius: .45rem; }
+    .service-list div { display: flex; justify-content: space-between; align-items: baseline; gap: .5rem; padding: .47rem .65rem; font-size: .88rem; }
+    .service-list div + div { border-top: 1px solid var(--line); }
+    .service-list dd { margin: 0; text-align: right; color: var(--muted); }
+    .service-list .running { color: #8eecb6; }
+    .service-list .running::before { content: ""; display: inline-block; width: .46rem; height: .46rem; margin-right: .48rem; vertical-align: .09em; border-radius: 50%; background: currentColor; }
+    .section { padding-block: clamp(2.8rem, 6.5vw, 5.25rem); scroll-margin-top: 1rem; }
+    .section + .section { border-top: 1px solid var(--line); }
+    .section-heading { margin-bottom: 1.45rem; }
+    .section-heading p, .section-lede { margin-top: .62rem; color: var(--muted); }
+    .features { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .9rem; }
+    .feature { border: 1px solid var(--line); border-radius: .7rem; padding: 1.25rem 1.18rem; background: linear-gradient(135deg, rgba(var(--accent-rgb), .045), transparent 74%), var(--surface); }
+    .feature-icon { display: grid; place-items: center; width: 2.15rem; height: 2.15rem; margin-bottom: .83rem; border: 1px solid rgba(var(--accent-rgb), .25); border-radius: .45rem; background: rgba(var(--accent-rgb), .08); color: var(--accent); font: 650 1.05rem/1 var(--mono); }
+    .feature p { margin-top: .47rem; color: var(--muted); }
+    .split { display: grid; grid-template-columns: minmax(0, .74fr) minmax(0, 1.26fr); gap: clamp(1.4rem, 5vw, 4.1rem); align-items: start; }
+    .split > * { min-width: 0; }
+    .quickstart { background: #0e171b; }
+    .steps { display: grid; gap: 1rem; list-style: none; padding: 0; margin: 1.35rem 0 0; }
+    .steps li { position: relative; min-height: 1.85rem; padding-inline-start: 2.35rem; color: var(--muted); }
+    .step-number { position: absolute; inset: 0 auto auto 0; display: grid; place-items: center; width: 1.6rem; height: 1.6rem; border: 1px solid rgba(var(--accent-rgb), .35); border-radius: .4rem; color: var(--accent); background: rgba(var(--accent-rgb), .08); font: .83rem/1 var(--mono); }
+    .steps strong { color: var(--ink); font-weight: 660; }
+    .code-box { border: 1px solid var(--line); border-radius: .65rem; background: var(--screen); overflow: hidden; }
+    .code-box + .code-box { margin-top: .77rem; }
+    .code-top { display: flex; justify-content: space-between; align-items: center; gap: .5rem; padding: .45rem .65rem .45rem .9rem; min-height: 3rem; border-bottom: 1px solid var(--line); background: var(--raised); font-size: .88rem; }
+    .copy { min-height: 2.05rem; padding: .35rem .55rem; font-size: .86rem; }
+    .code-box pre { margin: 0; padding: .95rem .9rem; font-size: .93rem; line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere; }
+    .code-box code { font-size: inherit; }
+    .copy-status { min-height: 1.65rem; margin-top: .45rem; color: var(--accent); font-size: .9rem; }
+    .compare-box { overflow: hidden; border: 1px solid var(--line); border-radius: .7rem; background: var(--surface); }
+    .compare-box table { width: 100%; border-collapse: collapse; table-layout: fixed; line-height: 1.48; }
+    .compare-box th, .compare-box td { padding: .73rem .8rem; text-align: left; vertical-align: top; overflow-wrap: anywhere; }
+    .compare-box th:first-child { width: 27%; }
+    .compare-box thead th { background: var(--raised); font-size: .93rem; font-weight: 660; }
+    .compare-box tbody tr { border-top: 1px solid var(--line); }
+    .compare-box tbody th { font-weight: 620; }
+    .compare-box td { color: var(--muted); }
+    .compare-box td strong { color: var(--ink); font-weight: 660; }
+    .faq .split { grid-template-columns: minmax(0, .74fr) minmax(0, 1.26fr); }
+    .faq-list { border-top: 1px solid var(--line); }
+    details { border-bottom: 1px solid var(--line); }
+    summary { cursor: pointer; padding: .9rem .18rem; color: var(--ink); font-weight: 620; }
+    summary::marker { color: var(--accent); }
+    details p { padding: 0 0 .95rem 1.1rem; color: var(--muted); }
+    .footer { border-top: 1px solid var(--line); background: #0d1418; }
+    .footer .shell { padding-block: 1.1rem; }
+    .footer strong { color: var(--ink); font-weight: 650; }
+    @media (max-width: 62rem) {
+      .hero .shell { gap: 2rem; }
+      .file { grid-template-columns: 2.05rem minmax(0, 1fr); }
+      .file-size { display: none; }
+    }
+    @media (max-width: 50rem) {
+      .hero .shell { grid-template-columns: 1fr; align-items: start; gap: 1.65rem; }
+      .hero h1 span { display: inline; }
+      .terminal { max-width: 42rem; width: 100%; }
+      .file { grid-template-columns: 2.45rem minmax(0, 1fr) auto; }
+      .file-size { display: block; }
+      .split, .faq .split { grid-template-columns: 1fr; }
+    }
+    @media (max-width: 40rem) {
+      .shell { width: calc(100% - 2rem); }
+      .masthead .shell, .footer .shell { flex-wrap: wrap; gap: .65rem 1.1rem; }
+      .nav { gap: .25rem .9rem; }
+      .features { grid-template-columns: 1fr; gap: .6rem; }
+      .feature { display: grid; grid-template-columns: 2.2rem minmax(0, 1fr); gap: .16rem .7rem; align-items: start; padding: .95rem; }
+      .feature-icon { grid-row: span 2; margin-bottom: 0; }
+      .feature p { margin-top: .25rem; grid-column: 2; }
+      .compare-box td, .compare-box th { padding: .58rem .46rem; font-size: .89rem; }
+    }
+    @media (max-width: 33rem) {
+      .file { grid-template-columns: 2rem minmax(0, 1fr); padding-inline: .34rem; gap: .2rem; font-size: .82rem; }
+      .file-size { display: none; }
+      .pane-title { padding-inline: .57rem; }
+      .terminal-top, .terminal-context, .terminal-actions, .terminal-status { padding-inline: .67rem; }
+      .service-view { padding-inline: .67rem; }
+    }
+    @media (max-width: 22rem) {
+      .panes { grid-template-columns: 1fr; }
+      .pane + .pane { border-left: 0; border-top: 1px solid var(--line); }
+      .file { grid-template-columns: 2.2rem minmax(0, 1fr) auto; }
+      .file-size { display: block; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      html { scroll-behavior: auto; }
+    }
+  </style>
+</head>
+<body class="manager">
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="masthead">
+    <div class="shell">
+      <a class="brand" href="#top">
+        <span class="brand-icon" aria-hidden="true">&gt;_</span>
+        IPFS Manager CLI
+      </a>
+      <nav class="nav" aria-label="Main navigation">
+        <a href="#features">Features</a>
+        <a href="#quickstart">Quick start</a>
+        <a href="#faq">FAQ</a>
+        <a class="repo-link" href="https://github.com/AndyDevla/ipfs-manager-cli">GitHub</a>
+      </nav>
+    </div>
+  </header>
+  <main id="main">
+    <section class="hero" id="top" aria-labelledby="page-title">
+      <div class="shell">
+        <div>
+          <p class="branch"><span>Preview build</span> <a href="https://github.com/AndyDevla/ipfs-manager-cli/tree/testing-ui">testing-ui</a></p>
+          <h1 id="page-title">Run and manage <span>a Kubo node.</span></h1>
+          <p class="lede">Set up Kubo and Caddy on Linux, inspect services on this machine, and manage IPFS content from a Bash console.</p>
+          <p class="requirement"><strong>Local Kubo client required for node operations</strong> <span>Install the ipfs binary on this machine, even for a remote connection.</span></p>
+          <div class="actions">
+            <a class="button primary" href="#quickstart">Get started</a>
+            <a class="button" href="#compare">Compare the CLIs</a>
+          </div>
+        </div>
+
+        <figure class="terminal" id="demo" aria-labelledby="demo-title">
+          <figcaption class="terminal-top">
+            <strong id="demo-title">Services console</strong>
+            <span class="simulation">Simulation</span>
+          </figcaption>
+          <div class="terminal-context">
+            <span class="scope">This local machine</span>
+            <span>Direct local connection</span>
+          </div>
+          <div id="service-menu" class="service-view" hidden>
+            <h3>Node and Network</h3>
+            <ul class="terminal-menu">
+              <li><span class="terminal-menu-item"><span class="menu-key">1</span> <span>Node information (connected node)</span></span></li>
+              <li><span class="terminal-menu-item"><span class="menu-key">2</span> <span>Network / Swarm (connected node)</span></span></li>
+              <li><button class="terminal-menu-item" id="open-status" type="button" aria-keyshortcuts="3"><span class="menu-key">3</span> <span>Local services and status (this machine)</span></button></li>
+            </ul>
+          </div>
+          <div id="service-snapshot" class="service-view">
+            <h3>Local Services and Status</h3>
+            <dl class="service-list">
+              <div><dt>Service manager</dt><dd>systemd</dd></div>
+              <div><dt>Kubo</dt><dd class="running">Running</dd></div>
+              <div><dt>Caddy</dt><dd>Not installed</dd></div>
+              <div><dt>Proxy configured</dt><dd>Disabled</dd></div>
+            </dl>
+          </div>
+          <div class="terminal-actions" id="demo-actions" hidden>
+            <button class="button primary" type="button" id="refresh-status" aria-keyshortcuts="R">Refresh sample status</button>
+            <button class="button" type="button" id="back-status" aria-keyshortcuts="Escape">Back</button>
+          </div>
+          <p class="terminal-status" id="demo-status" role="status">Sample status for the daemon on this machine.</p>
+          <noscript><p class="terminal-noscript">The simulated menu and refresh controls use JavaScript.</p></noscript>
+        </figure>
+      </div>
+    </section>
+
+    <section class="section" id="features" aria-labelledby="features-title">
+      <div class="shell">
+        <div class="section-heading">
+          <h2 id="features-title">Set up and operate a node</h2>
+        </div>
+        <div class="features">
+          <article class="feature">
+            <span class="feature-icon" aria-hidden="true">&gt;_</span>
+            <h3>Kubo setup</h3>
+            <p>Install Kubo on Debian, Ubuntu, or supported APT-based derivatives. Initialize the repository and configure the daemon.</p>
+          </article>
+          <article class="feature">
+            <span class="feature-icon" aria-hidden="true">⇄</span>
+            <h3>Files and content</h3>
+            <p>Use both dual-pane modes for transfers. Manage CIDs, pins, CAR archives, and IPNS names from the content tools.</p>
+          </article>
+          <article class="feature">
+            <span class="feature-icon" aria-hidden="true">≡</span>
+            <h3>Services and Caddy</h3>
+            <p>Check local Kubo and Caddy status, manage services, and configure a gateway or HTTPS RPC from System Setup.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="section quickstart" id="quickstart" aria-labelledby="quickstart-title">
+      <div class="shell split">
+        <div>
+          <h2 id="quickstart-title">Set up or connect</h2>
+          <p class="section-lede">Run the toolkit on Linux with Bash. Use the installed <code>ipfs</code> client and <code>jq</code> for node management.</p>
+          <ol class="steps" role="list">
+            <li><span class="step-number" aria-hidden="true">1</span><strong>Choose a connection.</strong> Select Direct local connection, Local RPC, or Remote RPC in Connection Setup.</li>
+            <li><span class="step-number" aria-hidden="true">2</span><strong>Install Kubo when needed.</strong> For a first-time local setup, choose Direct local connection and Continue without verification. Then open <strong>System Setup</strong> → <strong>Install IPFS (Kubo)</strong>.</li>
+            <li><span class="step-number" aria-hidden="true">3</span><strong>Start a local node.</strong> Use <strong>Initialize local repository</strong> and <strong>Set up local node (daemon)</strong> in System Setup. Inspect it under <strong>Node and Network</strong> → <strong>Local services and status</strong>.</li>
+          </ol>
+        </div>
+        <div>
+          <div class="code-box">
+            <div class="code-top">
+              <span>Install the testing build</span>
+              <button class="button copy" type="button" data-copy-target="install-command" aria-label="Copy installation commands" hidden>Copy</button>
+            </div>
+            <pre><code id="install-command">git clone --branch testing-ui https://github.com/AndyDevla/ipfs-manager-cli.git
+cd ipfs-manager-cli
+bash main.sh</code></pre>
+          </div>
+          <div class="code-box">
+            <div class="code-top">
+              <span>Check the installed Kubo client</span>
+              <button class="button copy" type="button" data-copy-target="example-command" aria-label="Copy example command" hidden>Copy</button>
+            </div>
+            <pre><code id="example-command">ipfs version</code></pre>
+          </div>
+          <p id="copy-status" class="copy-status" role="status"></p>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="compare" aria-labelledby="compare-title">
+      <div class="shell split">
+        <div>
+          <h2 id="compare-title">Choose a CLI</h2>
+          <p class="section-lede">Both have a dual-pane explorer for Local and MFS. Choose based on how you connect and whether you manage the host machine.</p>
+        </div>
+        <div class="compare-box">
+          <table aria-labelledby="compare-title">
+            <thead>
+              <tr>
+                <th scope="col">Need</th>
+                <th scope="col"><a href="https://github.com/AndyDevla/ipfs-http-cli/tree/testing-ui">HTTP CLI</a></th>
+                <th scope="col">Manager CLI</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row">Kubo on your computer</th>
+                <td><strong>Optional</strong></td>
+                <td><strong>Required for node commands</strong></td>
+              </tr>
+              <tr>
+                <th scope="row">Connection</th>
+                <td>HTTP RPC to a running node</td>
+                <td>Local node or remote RPC via <code>ipfs</code></td>
+              </tr>
+              <tr>
+                <th scope="row">Host setup</th>
+                <td>Connects to an existing node</td>
+                <td>Install Kubo and manage the daemon, Caddy, and services</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section class="section faq" id="faq" aria-labelledby="faq-title">
+      <div class="shell split">
+        <div>
+          <h2 id="faq-title">Common questions</h2>
+          <p class="section-lede">See the <a href="https://github.com/AndyDevla/ipfs-manager-cli/blob/testing-ui/README.md">README</a> for the full command and shortcut reference.</p>
+        </div>
+        <div class="faq-list">
+          <details>
+            <summary>Can Manager CLI connect to a remote node?</summary>
+            <p>Yes. Choose Remote RPC. The app uses the local ipfs binary to send node commands to that endpoint. System Setup and Local Services and Status act on the machine where you run Manager.</p>
+          </details>
+          <details>
+            <summary>Can I open Manager before installing Kubo?</summary>
+            <p>Yes. Continue without verification to reach System Setup and run the installer. Install the client before using node operations.</p>
+          </details>
+          <details>
+            <summary>How do I restore a CAR archive?</summary>
+            <p>In <strong>Content Management</strong> → <strong>Files / CID</strong>, choose <strong>8. Import CAR</strong> and select the archive. Use <strong>MFS</strong> → <strong>4. Copy CID into MFS</strong> to add <code>/ipfs/&lt;root-cid&gt;</code> to a folder.</p>
+          </details>
+        </div>
+      </div>
+    </section>
+  </main>
+  <footer class="footer">
+    <div class="shell">
+      <strong>IPFS Manager CLI</strong>
+      <nav class="nav" aria-label="Project references">
+        <a href="https://github.com/AndyDevla/ipfs-manager-cli/blob/testing-ui/README.md">README</a>
+        <a href="https://docs.ipfs.tech/install/command-line/">Kubo installation guide</a>
+        <a href="https://github.com/AndyDevla/ipfs-http-cli/tree/testing-ui">IPFS HTTP CLI</a>
+      </nav>
+    </div>
+  </footer>
+  <script>
+    document.querySelectorAll('[data-copy-target]').forEach((button) => {
+      const source = document.getElementById(button.dataset.copyTarget);
+      const feedback = document.getElementById('copy-status');
+      button.hidden = false;
+      button.addEventListener('click', async () => {
+        try {
+          await navigator.clipboard.writeText(source.textContent);
+          feedback.textContent = 'Copied to clipboard.';
+        } catch {
+          const range = document.createRange();
+          range.selectNodeContents(source);
+          const selection = window.getSelection();
+          if (selection) {
+            selection.removeAllRanges();
+            selection.addRange(range);
+          }
+          feedback.textContent = 'Command selected. Press Ctrl+C or Command+C to copy.';
+        }
+      });
+    });
+
+    const demo = document.getElementById('demo');
+    const menu = document.getElementById('service-menu');
+    const snapshot = document.getElementById('service-snapshot');
+    const actions = document.getElementById('demo-actions');
+    const open = document.getElementById('open-status');
+    const refresh = document.getElementById('refresh-status');
+    const back = document.getElementById('back-status');
+    const demoStatus = document.getElementById('demo-status');
+
+    function showStatus(show, moveFocus) {
+      menu.hidden = show;
+      snapshot.hidden = !show;
+      actions.hidden = !show;
+      demoStatus.textContent = show
+        ? 'Kubo is running in this sample. Use Refresh or press R in the demo.'
+        : 'Choose Local services and status, or press 3 in the demo.';
+      if (moveFocus) (show ? refresh : open).focus();
+    }
+
+    open.addEventListener('click', () => showStatus(true, true));
+    back.addEventListener('click', () => showStatus(false, true));
+    refresh.addEventListener('click', () => {
+      demoStatus.textContent = 'Sample status refreshed. Kubo is running and the proxy is disabled.';
+    });
+
+    demo.addEventListener('keydown', (event) => {
+      if (event.altKey || event.ctrlKey || event.metaKey || event.repeat) return;
+      if (event.key === '3' && !menu.hidden) {
+        event.preventDefault();
+        open.click();
+      } else if (event.key.toLowerCase() === 'r' && !snapshot.hidden) {
+        event.preventDefault();
+        refresh.click();
+      } else if (event.key === 'Escape' && !snapshot.hidden) {
+        event.preventDefault();
+        back.click();
+      }
+    });
+
+    showStatus(false, false);
+  </script>
+</body>
+</html>
