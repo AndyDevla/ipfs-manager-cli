@@ -4,7 +4,9 @@
 ipfs_run() {
   local -a command=(ipfs)
   if [[ -n "${IPFS_USER:-}" && "${IPFS_USER}" != "$(id -un)" ]]; then
-    command=(sudo -u "$IPFS_USER" ipfs)
+    command=(sudo -u "$IPFS_USER")
+    if [[ -z "${API:-}" && -n "${IPFS_PATH:-}" ]]; then command+=(env "IPFS_PATH=$IPFS_PATH"); fi
+    command+=(ipfs)
   fi
   [[ -n "${API:-}" ]] && command+=(--api "$API")
   [[ -n "${AUTH:-}" ]] && command+=(--api-auth "$AUTH")

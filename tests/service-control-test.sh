@@ -16,11 +16,26 @@ systemctl() {
   [[ "$1" == --system ]] && shift
   case "$1" in
     show)
+      if [[ "$*" == *--property=MainPID* ]]; then
+        printf 'MainPID=1234\nActiveState=%s\n' "$(cat "$work/${2%.service}")"
+        return 0
+      fi
       case "${*: -1}" in
         --property=SystemState*) printf running ;;
         --value)
-          if [[ "$*" == *LoadState* ]]; then printf '%s' "${load_state:-loaded}"
-          else cat "$work/${2%.service}"; fi ;;
+          case "$3" in
+            --property=LoadState)
+              if [[ "$2" == kubo.service ]]; then printf '%s' "${kubo_load_state:-not-found}"
+              elif [[ -f "$work/${2%.service}" ]]; then printf '%s' "${load_state:-loaded}"
+              else printf not-found; fi ;;
+            --property=Id)
+              if [[ "$2" == ipfs.service || "$2" == kubo.service ]]; then printf '%s' "${kubo_id:-$2}"
+              else printf '%s' "$2"; fi ;;
+            --property=Environment) printf '%s' "${unit_environment:-}" ;;
+            --property=EnvironmentFiles) printf '%s' "${unit_environment_files:-}" ;;
+            --property=ExecStart) printf '%s' "$unit_start" ;;
+            *) cat "$work/${2%.service}" ;;
+          esac ;;
       esac ;;
     *) printf '%s\n' "$*" >> "$log"
       [[ "${command_failure:-false}" == false ]] || return 1
@@ -33,16 +48,43 @@ systemctl() {
 sudo() { "$@"; }
 kill() { printf 'signal %s\n' "$*" >> "$log"; }
 pgrep() { return "${process_present:-1}"; }
-sleep() { :; }
+sleep() {
+  if [[ "${caddy_crash:-false}" == true ]]; then printf failed > "$work/caddy"; fi
+}
 SERVICE_MODE=systemd
 [[ "$(service_query_state ipfs)" == Running ]]
 [[ "$(service_query_state caddy)" == Stopped ]]
+kubo_load_state=loaded
+[[ "$(service_query_state ipfs)" == 'Ambiguous units' ]]
+kubo_id=kubo.service
+[[ "$(service_unit ipfs)" == kubo.service ]]
+unset kubo_load_state kubo_id
+unit_environment='"IPFS_PATH=/srv/kubo data" SOME_SETTING=value'
+[[ "$(IPFS_PATH='' service_ipfs_repo_path)" == '/srv/kubo data' ]]
+if IPFS_PATH=/srv/wrong service_ipfs_repo_path >/dev/null 2>&1; then exit 1; fi
+unit_environment_files=/etc/default/kubo
+if IPFS_PATH='' service_ipfs_repo_path >/dev/null 2>&1; then exit 1; fi
+[[ "$(IPFS_PATH=/srv/custom service_ipfs_repo_path)" == /srv/custom ]]
+unset unit_environment unit_environment_files
+unit_start='{ path=/usr/bin/env ; argv[]=/usr/bin/env --config /etc/caddy/CustomCaddyfile ; }'
+[[ "$(service_unit_executable caddy.service)" == "$(readlink -e /usr/bin/env)" ]]
+[[ "$(service_caddy_config_path caddy.service)" == /etc/caddy/CustomCaddyfile ]]
 if service_control restart caddy; then exit 1; fi
 [[ ! -s "$log" && "$SERVICE_MESSAGE" == *'Use Start'* ]]
 service_control restart ipfs
 grep -qx 'restart ipfs.service' "$log"
 service_control start caddy
 [[ "$(service_query_state caddy)" == Running ]]
+service_caddy_stable caddy.service
+curl() { return "${caddy_admin_status:-0}"; }
+service_caddy_stable caddy.service true
+caddy_admin_status=1
+if service_caddy_stable caddy.service true; then exit 1; fi
+unset caddy_admin_status
+caddy_crash=true
+if service_caddy_stable caddy.service; then exit 1; fi
+caddy_crash=false
+printf active > "$work/caddy"
 service_control stop ipfs
 [[ "$(service_query_state ipfs)" == Stopped ]]
 command_failure=true
@@ -70,6 +112,8 @@ done
 [[ ! -s "$log" ]]
 process_present=1
 service_state_directory
+chmod 700 "$SERVICE_STATE_DIR"
+umask 077
 printf '99999999\n123\n%s\n/fake/ipfs\nhash\n' "$EUID" > "$SERVICE_STATE_DIR/ipfs.pid"
 service_process_identity() { printf '123\n%s\n/fake/ipfs\nhash\n' "$EUID"; }
 [[ "$(service_managed_identity ipfs)" == 99999999 ]]

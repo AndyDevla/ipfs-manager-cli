@@ -40,7 +40,7 @@ while true; do
     while true; do
         ACTUAL_USER="${IPFS_USER:-${SUDO_USER:-$USER}}"
         USER_HOME=$(getent passwd "$ACTUAL_USER" | cut -d: -f6)
-        CONFIG_PATH="$USER_HOME/.ipfs/config"
+        CONFIG_PATH="${IPFS_PATH:-$USER_HOME/.ipfs}/config"
 
 
         # Estado de instalación con mensaje dinámico

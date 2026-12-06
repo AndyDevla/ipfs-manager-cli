@@ -13,8 +13,8 @@ import time
 root = Path(__file__).resolve().parents[1]
 with tempfile.TemporaryDirectory(prefix="gateway-confirm-", dir="/tmp/opencode") as directory:
     work = Path(directory)
-    for module in ("path.sh", "RPC.sh", "path+RPC.sh", "disable.sh", "caddy-installer.sh"):
-        wrapper = next(line for line in (root / "gateway" / module).read_text().splitlines()
+    for module in ("lib/local-gateway.sh", "gateway/caddy-installer.sh"):
+        wrapper = next(line for line in (root / module).read_text().splitlines()
                        if line.startswith("confirm() {"))
         fixture = work / "fixture.sh"
         fixture.write_text(

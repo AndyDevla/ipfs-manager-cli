@@ -148,6 +148,9 @@ bash tests/theme-test.sh
 bash tests/module-ui-test.sh
 bash tests/service-control-test.sh
 bash tests/daemon-config-test.sh
+bash tests/local-install-test.sh
+bash tests/local-gateway-test.sh
+bash tests/local-uninstall-test.sh
 bash tests/dual-pane-ui-test.sh
 bash tests/dual-pane-batch-test.sh
 bash tests/manager-menus-test.sh
@@ -181,15 +184,6 @@ python3 tests/dual-pane-state-terminal-test.py
 
 The custom-command menu accepts space-separated arguments, not shell syntax or
 quoted paths. Use the dedicated file/MFS menus for paths containing spaces.
-
-Gateway/RPC setup preserves unrelated API settings and existing Swarm listeners.
-RPC-only setup does not change Swarm; gateway setup adds its WebSocket listener
-only if missing. Caddy setup asks for explicit approval before replacing an
-unmanaged Caddyfile and validates it before starting services. It does not yet
-merge existing sites or use separate snippets. The combined mode still shares
-an origin: prefer a dedicated RPC host, VPN or SSH tunnel for administration.
-The reset option (`gateway/disable.sh`) still restores defaults; it is not a
-selective undo of these setup operations.
 
 ### Node and Network
 
@@ -461,7 +455,7 @@ Left/Right and press Enter, or cancel with Escape. Empty input cancels safely.
 Long targets/warnings wrap inside the menu; when they cannot all fit,
 PgUp/PgDn scroll the details without losing the selected action.
 
-Gateway/RPC forms (including reset, Caddy reinstall and explicit whole-Caddyfile
+Gateway/RPC forms (including restore, Caddy installation and explicit whole-Caddyfile
 replacement authorisation) retain their existing summaries/warnings and use an
 inline No/Yes selector below them. Repository garbage collection and sensitive
 MFS actions use the same Left/Right, Enter and Escape controls.
@@ -517,9 +511,88 @@ Downloads require a new output path and are staged before moving to their final
 destination. CAR exports ask before replacing a file, and replace it only after
 the export succeeds. Both operations clean up temporary output on failure.
 
-  - **OS:** Linux (Debian/Ubuntu highly recommended).
-  - **Dependencies:** `curl`, `jq`.
-  - **Privileges:** The script will prompt for `sudo` only when executing system-level changes (service management or binary installations).
+### Local installation and administration
+
+**System Setup → Install IPFS (Kubo)** offers the latest stable release, up to
+15 recent stable releases, an exact stable version tag, and
+**Reinstall current version** when a stable build is installed. You can use
+the arrow keys or enter the numbered choices. Manager shows the selected
+version and installation path before downloading. It checks whether the
+release has a Linux archive for your architecture. Manager verifies the
+archive's SHA-512 and the installed executable, and restores the previous
+binary if the replacement fails. Native Kubo packages are managed by their
+distribution's package manager. [Official Kubo binaries](https://docs.ipfs.tech/install/command-line/#install-official-binary-distributions)
+
+For upgrades, stop the daemon before running the installer. An existing
+repository permits reinstalling the current release or selecting a newer one
+with a compatible repository format. When the format needs to be upgraded,
+back up your repository and review the release notes before deciding when to
+run the migration and start the service. [Kubo repository migrations](https://docs.ipfs.tech/reference/kubo/cli/#ipfs-repo-migrate)
+
+**Initialize local repository** uses the detected service account and repo
+path, or the selected local user's default repo when no unit is installed.
+For a unit whose environment file defines the repo, pass its actual
+`IPFS_PATH` when starting Manager. **Set up local node (daemon)** creates a
+systemd unit for an initialized repo or uses the existing unit and its daemon
+arguments. **Local services and status** uses the discovered Kubo and Caddy
+units. The complete local setup uses systemd. The existing limited process
+controls remain available for Kubo on hosts without systemd.
+
+**Gateway and RPC → Install Caddy Server** offers a Caddy package from the
+enabled repositories as the default when available. The official Linux binary
+is available as an alternative. Manager checks the release asset's SHA-256
+digest, installs its own systemd unit and exposes the executable as `caddy`
+on the command line. The installers use Bash, standard Linux utilities such as
+`flock` and `pgrep`, `curl`, `jq`, the platform package tools, and `sudo` for
+system changes. [Caddy packages by distribution](https://caddyserver.com/docs/install)
+
+The official unit runs `/usr/local/bin/ipfs-manager-caddy` with the standard
+executable label under SELinux. The `caddy` command points to that executable.
+[Caddy's systemd and SELinux documentation](https://caddyserver.com/docs/running#selinux-considerations)
+
+With SELinux enforcing on Fedora, Manager makes `semanage` available before
+installing the Caddy RPM so its package scripts can register the admin listener.
+For a confined Caddy, Manager configures HTTP/1.1 and HTTP/2 over TCP. Gateway
+setup adds the TCP 4002 label when needed and removes a Manager-added label on
+rollback or when switching off the Gateway.
+[Fedora Caddy package](https://packages.fedoraproject.org/pkgs/caddy/caddy/)
+
+Gateway/RPC setup uses the Caddyfile from the active service definition and
+the Kubo repo from its unit. RPC requires a loopback TCP API address. Manager
+asks before replacing an existing unmanaged Caddyfile, validates the candidate
+configuration, and restores the saved files and prior running states if
+activation fails. **Disable PATH and RPC** restores the previous Caddyfile and
+the Kubo fields changed by setup, preserving other repo settings. For native
+Caddy units that start with `--resume`, Manager saves the previous autosave
+configuration and restores it when disabling the proxy.
+
+**Uninstall components** shows the installation source, executable and unit.
+Manager removes its own official binaries or uses the package manager for a
+Caddy package it installed. Standard removal preserves the repository,
+configuration and certificates. The purge choice lists the data to delete and
+requires typing `YES`.
+
+The automated fixtures cover the four package backends, Kubo version selection,
+reinstalls, architecture availability, existing packages and active daemons.
+They also exercise invalid checksums, binary rollback and Gateway/RPC
+configuration rollback using simulated services.
+
+#### Distribution verification
+
+The full systemd smoke test uses a disposable x86-64 VM. It installs and
+reinstalls Kubo, initializes a repository, starts the daemon, checks Gateway
+and authenticated RPC over HTTPS on a local test hostname, restores the
+prior configuration, and removes both components while preserving the
+repository, Caddyfile and certificates.
+
+| Distribution | Package backend | Virtual machine verification |
+| --- | --- | --- |
+| Debian 13 | APT | Full smoke test with packaged Caddy. |
+| Ubuntu 24.04.5 LTS | APT | Full smoke test with packaged Caddy. |
+| Fedora Cloud 45 | DNF | Full smoke test with packaged Caddy and SELinux in `Enforcing` mode. Fedora Workstation and Server use the same package backend. |
+| Arch Linux | pacman | Full smoke test with packaged Caddy. |
+| openSUSE Leap 16.1 | Zypper | Full smoke test with official Caddy 2.11.9 and SELinux enforcing. A test unit using `--resume` verified autosave recovery. The Caddy 2.10.0 RPM panicked while validating its Caddyfile. |
+| openSUSE Tumbleweed | Zypper | Full smoke test with official Caddy 2.11.9 and SELinux enforcing. SELinux blocked the packaged Caddy 2.11.4 admin listener on TCP 2019. |
 
 ## 📋 Suggested Workflow
 1. Choose a direct local connection (**1**), Local RPC (**2**), or Remote RPC (**3**).

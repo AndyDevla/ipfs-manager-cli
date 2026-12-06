@@ -2,7 +2,7 @@
 
 # Local service backend only. No detection or control is performed on import.
 service_context_init() {
-  ACTUAL_USER="${IPFS_USER:-${SUDO_USER:-$USER}}"
+  ACTUAL_USER="${IPFS_USER:-${SUDO_USER:-${USER:-$(id -un)}}}"
   CADDYFILE=/etc/caddy/Caddyfile
   if (( EUID == 0 )); then SERVICE_STATE_DIR=/run/ipfs-manager-cli-services
   else SERVICE_STATE_DIR="${HOME}/.ipfs-manager-cli-services"; fi
@@ -19,10 +19,199 @@ service_detect_mode() {
   else SERVICE_MODE=limited; fi
 }
 
-service_unit_present() {
-  local loaded
-  loaded=$(systemctl --system show "$1.service" --property=LoadState --value 2>/dev/null) || return 1
-  [[ "$loaded" == loaded ]]
+# Resolve common packaged units and deduplicate aliases using systemd's Id.
+service_unit() {
+  local role="$1" unit loaded canonical selected=''
+  local -a candidates
+  case "$role" in
+    ipfs) candidates=(ipfs.service kubo.service ipfs-daemon.service) ;;
+    caddy) candidates=(caddy.service) ;;
+    *) return 1 ;;
+  esac
+  for unit in "${candidates[@]}"; do
+    loaded=$(systemctl --system show "$unit" --property=LoadState --value 2>/dev/null) || continue
+    [[ "$loaded" == loaded ]] || continue
+    canonical=$(systemctl --system show "$unit" --property=Id --value 2>/dev/null) || continue
+    [[ "$canonical" =~ ^[a-zA-Z0-9_.@-]+\.service$ ]] || continue
+    if [[ -n "$selected" && "$selected" != "$canonical" ]]; then return 2; fi
+    selected="$canonical"
+  done
+  [[ -n "$selected" ]] || return 1
+  printf '%s\n' "$selected"
+}
+
+service_unit_present() { service_unit "$1" >/dev/null; }
+
+service_binary_path() {
+  local role="$1" binary
+  case "$role" in ipfs|caddy) ;; *) return 1 ;; esac
+  if binary=$(type -P -- "$role"); then printf '%s\n' "$binary"; return 0; fi
+  # Some distributions omit /usr/local/bin from sudo's secure_path.
+  binary="/usr/local/bin/$role"
+  [[ -f "$binary" && -x "$binary" ]] || return 1
+  printf '%s\n' "$binary"
+}
+
+service_unit_executable() {
+  local start path executable='(^|[[:space:]])path=(/[^;]+)[[:space:]];'
+  start=$(systemctl --system show "$1" --property=ExecStart --value 2>/dev/null) || return 1
+  [[ "$start" =~ $executable ]] || return 1
+  path="${BASH_REMATCH[2]}"
+  [[ -f "$path" && -x "$path" ]] || return 1
+  readlink -e -- "$path"
+}
+
+service_unit_user() {
+  local user
+  user=$(systemctl --system show "$1" --property=User --value) || return 1
+  id -un -- "${user:-root}"
+}
+
+service_as_user() {
+  local user="$1" uid
+  shift
+  uid=$(id -u -- "$user") || return 1
+  if [[ "$uid" == "$EUID" ]]; then "$@"
+  elif (( EUID == 0 )); then sudo -n -H -u "$user" -- "$@"
+  else sudo -H -u "$user" -- "$@"; fi
+}
+
+# Resolve the repo before initialization, without executing systemd environment files.
+service_ipfs_repo_path() {
+  local home unit environment files repo="${IPFS_PATH:-}" configured result
+  local quoted='(^|[[:space:]])"IPFS_PATH=([^"]+)"'
+  local plain='(^|[[:space:]])IPFS_PATH=([^[:space:]]+)'
+  if [[ "${SERVICE_MODE:-}" == systemd ]]; then
+    if unit=$(service_unit ipfs); then
+      environment=$(systemctl --system show "$unit" --property=Environment --value 2>/dev/null) || return 1
+      files=$(systemctl --system show "$unit" --property=EnvironmentFiles --value 2>/dev/null) || return 1
+      if [[ -n "$files" ]]; then
+        if [[ -z "$repo" ]]; then
+          printf '[ERROR] Set IPFS_PATH to the repository configured by %s.\n' "$unit" >&2
+          return 1
+        fi
+      elif [[ "$environment" =~ $quoted || "$environment" =~ $plain ]]; then
+        configured="${BASH_REMATCH[2]}"
+        if [[ -n "$repo" && "$repo" != "$configured" ]]; then
+          printf '[ERROR] IPFS_PATH differs from the repository configured by %s (%s).\n' "$unit" "$configured" >&2
+          return 1
+        fi
+        repo="$configured"
+      fi
+    else
+      result=$?
+      if (( result == 2 )); then
+        printf '[ERROR] Multiple Kubo units found. Resolve the service conflict first.\n' >&2
+        return 1
+      fi
+    fi
+  fi
+  if [[ -z "$repo" ]]; then
+    home=$(getent passwd "$ACTUAL_USER" | cut -d: -f6)
+    [[ "$home" == /* ]] || return 1
+    repo="${home%/}/.ipfs"
+  fi
+  [[ "$repo" == /* && "$repo" != / && "$repo" != *$'\n'* ]] || return 1
+  printf '%s\n' "$repo"
+}
+
+# Match only TCP endpoints that can be probed on this machine.
+service_loopback_api() {
+  local pattern='^(/ip4/(127\.0\.0\.1|0\.0\.0\.0)|/ip6/(::1|::))/tcp/([0-9]{1,5})$' port
+  [[ "$1" =~ $pattern ]] || return 1
+  port="${BASH_REMATCH[4]}"
+  (( 10#$port > 0 && 10#$port <= 65535 )) || return 1
+  case "${BASH_REMATCH[1]}" in
+    /ip4/*) printf '127.0.0.1:%d\n' "$((10#$port))" ;;
+    /ip6/*) printf '[::1]:%d\n' "$((10#$port))" ;;
+  esac
+}
+
+service_kubo_http_status() {
+  local user="$1" endpoint="$2" address
+  local -a socket=()
+  if [[ "$endpoint" == /unix/* ]]; then
+    address=localhost
+    socket=(--unix-socket "${endpoint#/unix}")
+  else address=$(service_loopback_api "$endpoint") || return 1; fi
+  service_as_user "$user" curl -q -s --noproxy '*' --proto '=http' --max-time 2 \
+    -X POST -o /dev/null -w '%{http_code}' "${socket[@]}" "http://$address/api/v0/version"
+}
+
+service_caddy_config_path() {
+  local unit="$1" start path
+  local config='[[:space:]]--config[=[:space:]]+(/[^[:space:];}]+)'
+  start=$(systemctl --system show "$unit" --property=ExecStart --value 2>/dev/null) || return 1
+  [[ "$start" =~ $config ]] || return 1
+  path="${BASH_REMATCH[1]}"
+  [[ "$path" != *.json ]] || return 1
+  if [[ "$start" == *--adapter* && "$start" != *'--adapter caddyfile'* && "$start" != *'--adapter=caddyfile'* ]]; then
+    return 1
+  fi
+  printf '%s\n' "$path"
+}
+
+service_caddy_uses_resume() {
+  local start resume='[[:space:]]--resume([[:space:];}]|$)'
+  start=$(systemctl --system show "$1" --property=ExecStart --value 2>/dev/null) || return 2
+  [[ "$start" =~ $resume ]]
+}
+
+service_caddy_autosave_path() {
+  local unit="$1" user="$2" binary="$3" environment files name value quoted plain path
+  local -a caddy_env=(env -u XDG_CONFIG_HOME)
+  environment=$(systemctl --system show "$unit" --property=Environment --value) || return 1
+  files=$(systemctl --system show "$unit" --property=EnvironmentFiles --value) || return 1
+  [[ -z "$files" && "$user" != root ]] || return 1
+  for name in HOME XDG_CONFIG_HOME; do
+    quoted="(^|[[:space:]])\"$name=([^\"]+)\""
+    plain="(^|[[:space:]])$name=([^[:space:]]+)"
+    if [[ "$environment" =~ $quoted || "$environment" =~ $plain ]]; then
+      value="${BASH_REMATCH[2]}"
+      [[ "$value" == /* ]] || return 1
+      caddy_env+=("$name=$value")
+    fi
+  done
+  path=$(service_as_user "$user" "${caddy_env[@]}" "$binary" environ |
+    sed -n 's/^caddy.ConfigAutosavePath=//p') || return 1
+  [[ "$path" == /*/autosave.json && "$path" != *$'\n'* ]] || return 1
+  printf '%s\n' "$path"
+}
+
+service_caddy_default_admin() {
+  local unit="$1" environment files
+  environment=$(systemctl --system show "$unit" --property=Environment --value) || return 1
+  files=$(systemctl --system show "$unit" --property=EnvironmentFiles --value) || return 1
+  [[ "$environment" != *CADDY_ADMIN=* && -z "$files" ]] || return 1
+  # Probe the standard loopback endpoint only when the config uses it.
+  jq -e '(.admin.disabled // false | not) and
+    (.admin.listen // "localhost:2019" | . == "localhost:2019" or . == "127.0.0.1:2019") and
+    (.admin.enforce_origin // false | not) and (.admin.origins == null)' >/dev/null
+}
+
+service_caddy_stable() {
+  local unit="$1" expect_admin="${2:-false}" first current attempt admin_ready=false
+  local pid='(^|[[:space:]])MainPID=[1-9][0-9]*([[:space:]]|$)'
+  first=$(systemctl --system show "$unit" --property=ActiveState --property=MainPID) || return 1
+  [[ $'\n'"$first"$'\n' == *$'\nActiveState=active\n'* && "$first" =~ $pid ]] || return 1
+  if [[ "$expect_admin" == true ]]; then
+    for ((attempt=0; attempt<20; attempt++)); do
+      if curl -q -fs --noproxy '*' --proto '=http' --max-time 2 -o /dev/null http://localhost:2019/config/; then
+        admin_ready=true
+        break
+      fi
+      sleep 0.5
+      current=$(systemctl --system show "$unit" --property=ActiveState --property=MainPID) || return 1
+      [[ "$current" == "$first" ]] || return 1
+    done
+    [[ "$admin_ready" == true ]] || return 1
+  fi
+  # Some Caddy builds signal systemd just before attempting to bind.
+  for attempt in 1 2; do
+    sleep 1
+    current=$(systemctl --system show "$unit" --property=ActiveState --property=MainPID) || return 1
+    [[ "$current" == "$first" ]] || return 1
+  done
 }
 
 # A PID is never enough: record and recheck its start time, UID, executable and
@@ -129,7 +318,7 @@ service_external_ipfs_matches() {
   local pid="$1" binary identity uid entry process_home='' process_repo='' selected_repo arg
   local -a parts=() argv=() environment=()
   service_process_exited "$pid" && return 3
-  binary=$(command -v ipfs) || return 1
+  binary=$(service_binary_path ipfs) || return 1
   binary=$(readlink -e -- "$binary") || return 1
   identity=$(service_process_identity "$pid") || return 1
   mapfile -t parts <<< "$identity"
@@ -229,11 +418,15 @@ service_ipfs_reconcile() {
 }
 
 service_query_state() {
-  local service="$1" active pid candidates status=0 external_status=0
+  local service="$1" active pid candidates unit status=0 external_status=0
   case "$service" in ipfs|caddy) ;; *) printf Unknown; return ;; esac
   if [[ "$SERVICE_MODE" == systemd ]]; then
-    if ! service_unit_present "$service"; then printf 'Not managed'; return; fi
-    active=$(systemctl --system show "$service.service" --property=ActiveState --value 2>/dev/null) || {
+    if unit=$(service_unit "$service"); then :
+    else
+      if (( $? == 2 )); then printf 'Ambiguous units'; else printf 'Not managed'; fi
+      return 0
+    fi
+    active=$(systemctl --system show "$unit" --property=ActiveState --value 2>/dev/null) || {
       printf Unknown; return
     }
     case "$active" in
@@ -264,7 +457,7 @@ service_query_state() {
       # Invalid/stale identity may represent a changed executable or reused PID.
       # Do not silently authorize a new launch until this has been inspected.
       printf 'Identity unavailable'
-    elif command -v "$service" >/dev/null; then printf Stopped
+    elif service_binary_path "$service" >/dev/null; then printf Stopped
     else printf 'Not installed'; fi
   else printf 'Manager unavailable'; fi
 }
@@ -272,6 +465,11 @@ service_query_state() {
 service_proxy_mode() {
   local gateway=false rpc=false
   if [[ ! -r "$CADDYFILE" ]]; then printf Unknown; return; fi
+  case "$(sed -n '2p' "$CADDYFILE")" in
+    '# IPFS Manager mode: gateway') printf 'Gateway only'; return ;;
+    '# IPFS Manager mode: rpc') printf 'RPC only'; return ;;
+    '# IPFS Manager mode: combined') printf 'Gateway + RPC'; return ;;
+  esac
   grep -Eq '^[[:space:]]*reverse_proxy[[:space:]]+(localhost|127[.]0[.]0[.]1):8080([[:space:]]|$)' "$CADDYFILE" && gateway=true
   grep -Eq '^[[:space:]]*reverse_proxy[[:space:]]+(localhost|127[.]0[.]0[.]1):5001([[:space:]]|$)' "$CADDYFILE" && rpc=true
   if [[ "$gateway" == true && "$rpc" == true ]]; then printf 'Gateway + RPC'
@@ -281,15 +479,22 @@ service_proxy_mode() {
 }
 
 service_refresh() {
+  local unit config CADDYFILE="${CADDYFILE:-}"
   service_detect_mode
   SERVICE_IPFS_STATE=$(service_query_state ipfs)
   SERVICE_CADDY_STATE=$(service_query_state caddy)
+  if [[ "$SERVICE_MODE" == systemd ]] && unit=$(service_unit caddy); then
+    if config=$(service_caddy_config_path "$unit"); then CADDYFILE="$config"
+    else CADDYFILE=''; fi
+  fi
   SERVICE_PROXY=$(service_proxy_mode)
 }
 
 service_systemctl() {
-  if (( EUID == 0 )); then systemctl --system "$1" "$2.service"
-  else sudo systemctl --system "$1" "$2.service"; fi
+  local unit
+  unit=$(service_unit "$2") || return 1
+  if (( EUID == 0 )); then systemctl --system "$1" "$unit"
+  else sudo systemctl --system "$1" "$unit"; fi
 }
 
 service_limited_start() {
@@ -297,7 +502,7 @@ service_limited_start() {
   local -a command_line=() gc_args=()
   command -v sha256sum >/dev/null || { SERVICE_MESSAGE='Cannot verify process identity: sha256sum is unavailable.'; return 1; }
   service_state_directory || { SERVICE_MESSAGE='The private service state directory is unavailable or unsafe.'; return 1; }
-  binary=$(command -v "$service") || return 1
+  binary=$(service_binary_path "$service") || return 1
   binary=$(readlink -f -- "$binary") || return 1
   [[ -f "$binary" && -x "$binary" ]] || return 1
   if [[ "$service" == ipfs ]]; then
@@ -455,7 +660,7 @@ service_control() {
 }
 
 service_control_impl() {
-  local action="$1" service="$2" state
+  local action="$1" service="$2" state unit
   SERVICE_MESSAGE=''
   case "$service" in ipfs|caddy) ;; *) SERVICE_MESSAGE='Unsupported local service.'; return 1 ;; esac
   case "$action" in start|stop|restart) ;; *) SERVICE_MESSAGE='Unsupported service action.'; return 1 ;; esac
@@ -472,6 +677,11 @@ service_control_impl() {
   if [[ "$SERVICE_MODE" == systemd ]]; then
     if ! service_systemctl "$action" "$service"; then
       SERVICE_MESSAGE="Could not $action $service."; return 1
+    fi
+    if [[ "$service" == caddy && "$action" != stop ]] &&
+       { ! unit=$(service_unit caddy) || ! service_caddy_stable "$unit"; }; then
+      SERVICE_MESSAGE='Caddy did not remain active after startup. Review its systemd journal.'
+      return 1
     fi
     state=$(service_query_state "$service")
     if [[ ( "$action" == stop && "$state" == Stopped ) ||
@@ -493,7 +703,7 @@ service_control_impl() {
 }
 
 service_control_both() {
-  local action="$1" service status=0 state
+  local action="$1" service status=0 state unit
   SERVICE_MESSAGE=''
   if [[ "$SERVICE_MODE" != systemd ]] ||
      ! service_unit_present ipfs || ! service_unit_present caddy; then
@@ -505,6 +715,9 @@ service_control_both() {
     if [[ "$action" == start ]]; then
       service_systemctl enable "$service" || status=1
       service_systemctl start "$service" || status=1
+      if [[ "$service" == caddy ]]; then
+        unit=$(service_unit caddy) && service_caddy_stable "$unit" || status=1
+      fi
     else
       service_systemctl stop "$service" || status=1
       service_systemctl disable "$service" || status=1

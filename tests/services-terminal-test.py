@@ -21,6 +21,9 @@ SERVICE_STATE_DIR="$WORK/private"
 CADDYFILE="$WORK/Caddyfile"
 service_detect_mode() { SERVICE_MODE="$MODE"; printf 'refresh\n' >> "$WORK/queries"; }
 service_query_state() { cat "$WORK/$1"; }
+service_unit() { printf '%s.service\n' "$1"; }
+service_caddy_config_path() { printf '%s\n' "$CADDYFILE"; }
+service_caddy_stable() { [[ "$(cat "$WORK/caddy")" == Running ]]; }
 service_unit_present() { return 0; }
 service_systemctl() {
   printf '%s %s\n' "$@" >> "$WORK/actions"

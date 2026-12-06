@@ -43,6 +43,7 @@ daemon_as_user() {
 systemctl() { printf 'UNEXPECTED systemctl %s\n' "$*" >> "$work/actions"; return 94; }
 sudo() { printf 'UNEXPECTED sudo %s\n' "$*" >> "$work/actions"; return 95; }
 sleep() { :; }
+service_kubo_http_status() { return 1; }
 reset_case() { printf Stopped > "$work/current"; : > "$work/actions"; : > "$work/probes"; }
 
 # Cloud Shell-like case: no systemd, no GC, no autostart question.
@@ -95,7 +96,9 @@ if output=$(daemon_main <<< $'n\ny'); then exit 1; fi
 # Test the actual unit writer/apply/recovery using a temporary unit and a
 # simulated system manager, never /etc or real systemctl.
 SERVICE_MODE=systemd
-SERVICE_FILE="$work/ipfs.service"
+SERVICE_FILE="$work/system-ipfs.service"
+DAEMON_UNIT=ipfs.service
+DAEMON_VENDOR_UNIT=false
 DAEMON_WORK="$work"
 ACTUAL_USER="$(id -un)"
 IPFS_BIN="$work/bin/ipfs"
@@ -107,6 +110,7 @@ systemctl() {
   [[ "$*" != *is-enabled* ]] || printf disabled
 }
 service_systemctl() { printf '%s ipfs\n' "$1" >> "$work/actions"; }
+daemon_validate_unit() { grep -Fxq 'Description=IPFS Kubo Daemon' "$1"; }
 reset_case
 daemon_apply_systemd
 grep -F -- ' daemon --enable-gc' "$SERVICE_FILE" >/dev/null
@@ -126,6 +130,13 @@ TEST_FAILURE=true
 if daemon_apply_systemd >/dev/null; then exit 1; fi
 [[ $(<"$SERVICE_FILE") == 'previous unit' ]]
 TEST_FAILURE=false
+# A start that succeeds at systemd but fails API readiness is also rolled back.
+reset_case
+TEST_READY=false
+if daemon_apply_systemd >/dev/null; then exit 1; fi
+[[ $(<"$SERVICE_FILE") == 'previous unit' ]]
+grep -qx 'stop ipfs' "$work/actions"
+TEST_READY=true
 # Running managed instances use the backend's single locked restart action.
 reset_case
 TEST_MODE=limited

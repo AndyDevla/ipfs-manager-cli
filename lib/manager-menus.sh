@@ -23,7 +23,7 @@ manager_node_action() {
 }
 
 manager_system_action() {
-  local script="$1" privileged="${2:-true}"
+  local script="$1" privileged="${2:-true}" preserve=IPFS_USER
   if manager_is_remote; then
     printf '[WARN] This action affects THIS LOCAL MACHINE, not the connected remote node.\n'
     ui_confirm_inline 'Continue with the local system action?' || return 0
@@ -34,7 +34,8 @@ manager_system_action() {
     export IPFS_USER="${IPFS_USER:-${SUDO_USER:-$USER}}"
     export IPFS_CMD="sudo -u $IPFS_USER ipfs"
     if [[ "$privileged" == true ]]; then
-      sudo --preserve-env=IPFS_USER bash "$CLI_DIR/../$script"
+      if [[ -n "${IPFS_PATH:-}" ]]; then export IPFS_PATH; preserve+=,IPFS_PATH; fi
+      sudo --preserve-env="$preserve" bash "$CLI_DIR/../$script"
     else
       bash "$CLI_DIR/../$script"
     fi

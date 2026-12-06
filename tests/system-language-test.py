@@ -10,6 +10,7 @@ modules = [
     'gateway/disable.sh', 'gateway/caddy-installer.sh',
     'status/services.sh', 'uninstaller/uninstaller-ipfs.sh',
     'uninstaller/uninstaller-caddy.sh', 'lib/caddy-guard.sh',
+    'lib/local-gateway.sh', 'lib/local-uninstall.sh',
 ]
 
 
@@ -28,6 +29,7 @@ def check_confirmation(function, name, accepted):
     # Only the extracted read/test helper runs, never the module's top level.
     for answer in ['y', 'Y', 'n', 'N', '', 's', 'S', '\x1b', 'YES', 'yes', 'SÍ']:
         script = ('source "' + str(root / 'lib/confirm.sh') + '"\n'
+                  'source "' + str(root / 'lib/forms.sh') + '"\n'
                   'YELLOW=""; NC=""; RED=""\n' + function + '\n' + name + ' Test\n')
         result = subprocess.run(['bash', '-c', script], input=answer + '\n',
                                 text=True, capture_output=True, timeout=3)
@@ -45,27 +47,17 @@ for module in modules:
     if re.search(r'^confirm\(\)', text, re.M):
         check_confirmation(extract_function(text, 'confirm'), 'confirm', {'y', 'Y'})
 
-for module, name in [('uninstaller/uninstaller-ipfs.sh', 'confirm_keyword'),
-                     ('uninstaller/uninstaller-caddy.sh', 'confirm_final')]:
-    check_confirmation(extract_function((root / module).read_text(), name), name, {'YES'})
-
-uninstaller = (root / 'uninstaller/uninstaller-ipfs.sh').read_text()
-checks = re.findall(r'\[\[ "\$\{DEL_(REPO|SERVICE),,\}" == "([^"]+)" \]\]', uninstaller)
-assert len(checks) == 4 and all(value == 'y' for _, value in checks), checks
-
-repo = (root / 'repo/init.sh').read_text()
-assert repo.count('"${s_prof,,}" == "y"') == 2
+name = 'uninstall_confirm'
+check_confirmation(extract_function((root / 'lib/local-uninstall.sh').read_text(), name), name, {'YES'})
 
 # Exercise only credential input, with entirely fictitious values.
-for module in ['gateway/RPC.sh', 'gateway/path+RPC.sh']:
-    function = extract_function((root / module).read_text(), 'ask_credentials')
-    script = ('warn() { printf "%s\\n" "$1"; }\n' + function +
-              '\nask_credentials\nprintf "%s|%s|%s" "$DOMAIN" "$RPC_USER" "$RPC_PASS"\n')
-    result = subprocess.run(['bash', '-c', script],
-        input='rpc.example.test\nfake-user\nfake\\password\nfake\\password\n',
-        text=True, capture_output=True, timeout=3)
-    assert result.returncode == 0
-    assert result.stdout.endswith('rpc.example.test|fake-user|fake\\password'), result
+script = ('source "' + str(root / 'lib/local-gateway.sh') + '"\n'
+          'gateway_read_credentials && printf "%s|%s|%s" "$DOMAIN" "$RPC_USER" "$RPC_PASS"\n')
+result = subprocess.run(['bash', '-c', script],
+    input='rpc.example.test\nfake-user\nfake\\password\nfake\\password\n',
+    text=True, capture_output=True, timeout=3)
+assert result.returncode == 0
+assert result.stdout.endswith('rpc.example.test|fake-user|fake\\password'), result
 
 main = (root / 'main.sh').read_text()
 assert '(credentials hidden)' not in main
